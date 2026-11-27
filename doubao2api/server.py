@@ -1,0 +1,422 @@
+"""FastAPI 应用：OpenAI 兼容端点。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Dict, Optional
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from . import __version__
+from .config import Settings, get_settings
+from .credentials import CredentialStore, load_or_create_device_identity
+from .models import (
+    ModelSpec,
+    list_models,
+    resolve_model,
+    resolve_reasoning_effort,
+)
+from .openai_api import (
+    build_chunk,
+    build_completion,
+    error_body,
+    messages_to_prompt,
+    model_object,
+    new_completion_id,
+)
+from .upstream import RequestOptions, StreamEvent, UpstreamClient, UpstreamError
+
+log = logging.getLogger("doubao2api.server")
+
+SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
+
+
+class AppState:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.credentials = CredentialStore(
+            static_cookie=settings.cookie,
+            user_data_dir=settings.user_data_dir or None,
+            refresh_seconds=settings.cookie_refresh_seconds,
+        )
+        self.device_id, self.web_id = load_or_create_device_identity(
+            settings.state_file, settings.device_id, settings.web_id
+        )
+        self.upstream = UpstreamClient(
+            settings, self.credentials, self.device_id, self.web_id
+        )
+
+
+def create_app(settings: Optional[Settings] = None) -> FastAPI:
+    settings = settings or get_settings()
+    logging.basicConfig(
+        level=getattr(logging, settings.log_level, logging.INFO),
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+    )
+    # httpx 默认把整条 URL（含设备参数）打到 INFO，太吵
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        state = AppState(settings)
+        app.state.ctx = state
+        log.info("doubao2api %s 已启动", __version__)
+        log.info("设备标识 device_id=%s web_id=%s", state.device_id, state.web_id)
+        try:
+            creds = state.credentials.get()
+            if creds.ok:
+                log.info("登录态就绪（%s）", creds.source)
+            else:
+                log.warning("登录态不完整，缺少: %s", ", ".join(creds.missing))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("初始化登录态失败: %s", exc)
+        try:
+            yield
+        finally:
+            await state.upstream.aclose()
+
+    app = FastAPI(
+        title="doubao2api",
+        version=__version__,
+        description="把本机豆包客户端登录态封装成 OpenAI 兼容接口",
+        lifespan=lifespan,
+    )
+
+    # ── 鉴权 ────────────────────────────────────────────────────────────
+    async def require_auth(authorization: Optional[str] = Header(default=None)) -> None:
+        if not settings.api_key:
+            return
+        expected = f"Bearer {settings.api_key}"
+        if authorization != expected:
+            raise HTTPException(status_code=401, detail="Invalid API key")
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+        """把 HTTPException 转成 OpenAI 风格的错误体。"""
+        if request.url.path.startswith("/v1"):
+            kind = "auth" if exc.status_code == 401 else "bad_request"
+            return JSONResponse(
+                error_body(str(exc.detail), kind), status_code=exc.status_code
+            )
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+
+    def ctx(request: Request) -> AppState:
+        return request.app.state.ctx
+
+    # ── 基础信息 ────────────────────────────────────────────────────────
+    @app.get("/")
+    async def index(request: Request) -> Dict[str, Any]:
+        state: AppState = ctx(request)
+        return {
+            "service": "doubao2api",
+            "version": __version__,
+            "endpoints": [
+                "GET /v1/models",
+                "POST /v1/chat/completions",
+                "GET /healthz",
+            ],
+            "models": len(list_models()),
+            "auth_required": bool(settings.api_key),
+        }
+
+    @app.get("/healthz")
+    async def healthz(request: Request) -> JSONResponse:
+        state: AppState = ctx(request)
+        try:
+            creds = state.credentials.get()
+            payload = {"status": "ok" if creds.ok else "degraded", "credentials": creds.summary()}
+            code = 200 if creds.ok else 503
+        except Exception as exc:  # noqa: BLE001
+            payload = {"status": "error", "error": str(exc)}
+            code = 503
+        return JSONResponse(payload, status_code=code)
+
+    # ── 模型列表 ────────────────────────────────────────────────────────
+    @app.get("/v1/models", dependencies=[Depends(require_auth)])
+    async def v1_models() -> Dict[str, Any]:
+        return {"object": "list", "data": [model_object(spec) for spec in list_models()]}
+
+    @app.get("/v1/models/{model_id}", dependencies=[Depends(require_auth)])
+    async def v1_model(model_id: str) -> JSONResponse:
+        for spec in list_models():
+            if spec.name == model_id:
+                return JSONResponse(model_object(spec))
+        return JSONResponse(error_body(f"model not found: {model_id}", "bad_request"), status_code=404)
+
+    # ── 对话补全 ────────────────────────────────────────────────────────
+    @app.post("/v1/chat/completions", dependencies=[Depends(require_auth)])
+    async def v1_chat_completions(
+        request: Request,
+        x_doubao_conversation_id: Optional[str] = Header(default=None),
+    ):
+        state: AppState = ctx(request)
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse(error_body("invalid JSON body", "bad_request"), status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse(error_body("body must be a JSON object", "bad_request"), status_code=400)
+
+        messages = body.get("messages")
+        if not isinstance(messages, list) or not messages:
+            return JSONResponse(error_body("messages is required", "bad_request"), status_code=400)
+
+        prompt = messages_to_prompt(messages)
+        if not prompt.strip():
+            return JSONResponse(error_body("empty prompt", "bad_request"), status_code=400)
+
+        spec = resolve_model(body.get("model"), settings.default_model)
+        reasoning_effort = resolve_reasoning_effort(
+            body.get("reasoning_effort"), spec.reasoning_effort
+        )
+        conversation_id = (
+            x_doubao_conversation_id
+            or (body.get("metadata") or {}).get("conversation_id")
+            or body.get("conversation_id")
+            or ""
+        )
+        options = RequestOptions(
+            bot_id=settings.bot_id,
+            conversation_id=str(conversation_id),
+            reasoning_effort=reasoning_effort,
+        )
+
+        stream = bool(body.get("stream"))
+        include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
+
+        if stream:
+            return StreamingResponse(
+                _stream_response(
+                    state.upstream, prompt, spec, options, include_usage, body.get("model") or spec.name
+                ),
+                media_type="text/event-stream",
+                headers=SSE_HEADERS,
+            )
+
+        return await _collect_response(
+            state.upstream, prompt, spec, options, body.get("model") or spec.name
+        )
+
+    # ── 旧版 completions（简单兼容） ─────────────────────────────────────
+    @app.post("/v1/completions", dependencies=[Depends(require_auth)])
+    async def v1_completions(request: Request):
+        state: AppState = ctx(request)
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse(error_body("invalid JSON body", "bad_request"), status_code=400)
+        prompt = body.get("prompt")
+        if isinstance(prompt, list):
+            prompt = "\n".join(str(p) for p in prompt)
+        prompt = str(prompt or "")
+        if not prompt.strip():
+            return JSONResponse(error_body("prompt is required", "bad_request"), status_code=400)
+        spec = resolve_model(body.get("model"), settings.default_model)
+        options = RequestOptions(
+            bot_id=settings.bot_id,
+            reasoning_effort=resolve_reasoning_effort(body.get("reasoning_effort"), spec.reasoning_effort),
+        )
+        completion_id = "cmpl-" + new_completion_id().split("-", 1)[1]
+        created = int(time.time())
+
+        if body.get("stream"):
+            async def legacy_stream() -> AsyncIterator[bytes]:
+                async for event in state.upstream.stream(prompt, spec, options):
+                    if event.kind == "error":
+                        yield _sse({"error": error_body(event.error.message, event.error.kind, event.error.code)})
+                        yield b"data: [DONE]\n\n"
+                        return
+                    if event.kind == "text":
+                        yield _sse(
+                            {
+                                "id": completion_id,
+                                "object": "text_completion",
+                                "created": created,
+                                "model": spec.name,
+                                "choices": [{"index": 0, "text": event.text, "finish_reason": None}],
+                            }
+                        )
+                    elif event.kind == "done":
+                        yield _sse(
+                            {
+                                "id": completion_id,
+                                "object": "text_completion",
+                                "created": created,
+                                "model": spec.name,
+                                "choices": [{"index": 0, "text": "", "finish_reason": "stop"}],
+                            }
+                        )
+                yield b"data: [DONE]\n\n"
+
+            return StreamingResponse(legacy_stream(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+        text, error = await _collect_text(state.upstream, prompt, spec, options)
+        if error is not None:
+            return JSONResponse(
+                error_body(error.message, error.kind, error.code), status_code=error.http_status
+            )
+        return {
+            "id": completion_id,
+            "object": "text_completion",
+            "created": created,
+            "model": spec.name,
+            "choices": [{"index": 0, "text": text, "finish_reason": "stop"}],
+        }
+
+    return app
+
+
+# ── 内部实现 ────────────────────────────────────────────────────────────────
+
+
+def _sse(payload: Dict[str, Any]) -> bytes:
+    return ("data: " + json.dumps(payload, ensure_ascii=False) + "\n\n").encode("utf-8")
+
+
+async def _collect_text(
+    upstream: UpstreamClient, prompt: str, spec: ModelSpec, options: RequestOptions
+) -> tuple[str, Optional[UpstreamError]]:
+    parts = []
+    try:
+        async for event in upstream.stream(prompt, spec, options):
+            if event.kind == "error":
+                return "", event.error
+            if event.kind == "text":
+                parts.append(event.text)
+    except UpstreamError as exc:
+        return "", exc
+    return "".join(parts), None
+
+
+async def _collect_response(
+    upstream: UpstreamClient, prompt: str, spec: ModelSpec, options: RequestOptions, model_name: str
+):
+    parts = []
+    reasoning_parts = []
+    conversation_id = ""
+    try:
+        async for event in upstream.stream(prompt, spec, options):
+            if event.kind == "error":
+                return JSONResponse(
+                    error_body(event.error.message, event.error.kind, event.error.code),
+                    status_code=event.error.http_status,
+                )
+            if event.kind == "text":
+                parts.append(event.text)
+            elif event.kind == "reasoning":
+                reasoning_parts.append(event.text)
+            elif event.kind in ("meta", "body_end", "done") and event.state is not None:
+                conversation_id = event.state.conversation_id or conversation_id
+            # end_type=1 时正文已完整，无需等建议阶段（实测可省 2~3 秒）
+            if event.kind == "body_end":
+                break
+    except UpstreamError as exc:
+        return JSONResponse(error_body(exc.message, exc.kind, exc.code), status_code=exc.http_status)
+
+    content = "".join(parts)
+    result = build_completion(
+        completion_id=new_completion_id(),
+        model=model_name,
+        content=content,
+        reasoning="".join(reasoning_parts),
+        prompt_text=prompt,
+        conversation_id=conversation_id,
+    )
+    response = JSONResponse(result)
+    if conversation_id:
+        response.headers["x-doubao-conversation-id"] = conversation_id
+    return response
+
+
+async def _stream_response(
+    upstream: UpstreamClient,
+    prompt: str,
+    spec: ModelSpec,
+    options: RequestOptions,
+    include_usage: bool,
+    model_name: str,
+) -> AsyncIterator[bytes]:
+    completion_id = new_completion_id()
+    created = int(time.time())
+
+    # 首个 chunk 带 role
+    yield _sse(
+        build_chunk(
+            completion_id=completion_id,
+            model=model_name,
+            created=created,
+            delta={"role": "assistant", "content": ""},
+        )
+    )
+
+    text_parts = []
+    try:
+        async for event in upstream.stream(prompt, spec, options):
+            if event.kind == "text":
+                text_parts.append(event.text)
+                yield _sse(
+                    build_chunk(
+                        completion_id=completion_id,
+                        model=model_name,
+                        created=created,
+                        delta={"content": event.text},
+                    )
+                )
+            elif event.kind == "reasoning":
+                yield _sse(
+                    build_chunk(
+                        completion_id=completion_id,
+                        model=model_name,
+                        created=created,
+                        delta={"reasoning_content": event.text},
+                    )
+                )
+            elif event.kind == "error":
+                yield _sse(error_body(event.error.message, event.error.kind, event.error.code))
+                yield b"data: [DONE]\n\n"
+                return
+            elif event.kind in ("body_end", "done"):
+                # 正文已完整（end_type=1）即可收尾，不必等建议/流结束
+                yield _sse(
+                    build_chunk(
+                        completion_id=completion_id,
+                        model=model_name,
+                        created=created,
+                        delta={},
+                        finish_reason="stop",
+                    )
+                )
+                if include_usage:
+                    from .openai_api import build_usage
+
+                    usage_chunk = build_chunk(
+                        completion_id=completion_id,
+                        model=model_name,
+                        created=created,
+                        delta={},
+                    )
+                    usage_chunk["choices"] = []
+                    usage_chunk["usage"] = build_usage(prompt, "".join(text_parts))
+                    yield _sse(usage_chunk)
+                break
+    except UpstreamError as exc:
+        yield _sse(error_body(exc.message, exc.kind, exc.code))
+        yield b"data: [DONE]\n\n"
+        return
+    except asyncio.CancelledError:
+        raise
+
+    yield b"data: [DONE]\n\n"
+
+
+app = create_app()

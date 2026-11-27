@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.doubao2api-state.json
+config.json
+*.log
+
+# 本机凭据与工具产物，绝不入库
+GitHubtoken.txt
+*.token
+.screenshots/
+.deep-copilot/
