@@ -362,6 +362,13 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
 .table tbody tr:hover { background: var(--surface-sunken); }
 .table .num { text-align: right; }
 
+/* 账号页：行内编辑 */
+.cell-input { width: 100%; max-width: 150px; padding: 4px 8px; font-size: var(--fs-log); }
+.cell-credits { width: 84px; text-align: right; }
+.row-edit td { background: var(--surface-sunken); }
+.row-edit textarea { width: 100%; font-family: var(--font-mono); font-size: 11.5px; }
+.row-edit .row-edit-actions { display: flex; gap: 6px; margin-top: 8px; }
+
 /* ---- 代码块 ---- */
 .code {
   position: relative;
@@ -768,6 +775,10 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
         <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg></span>
         <span class="nav-label">概览</span>
       </a>
+      <a class="nav-item" href="#/accounts" data-view="accounts">
+        <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3.2"/><path d="M22 20v-2a4 4 0 0 0-3-3.8"/><path d="M16.5 4.2a3.2 3.2 0 0 1 0 6"/></svg></span>
+        <span class="nav-label">账号</span>
+      </a>
       <a class="nav-item" href="#/chat" data-view="chat">
         <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.9 9.9 0 0 1-4.2-.9L3 20.5l1.6-4.6A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/></svg></span>
         <span class="nav-label">对话</span>
@@ -902,6 +913,95 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
                 <tbody></tbody>
               </table>
             </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- ── 账号 ─────────────────────────────────────────────────────── -->
+      <section class="page" id="view-accounts" hidden>
+        <div class="page-header">
+          <div>
+            <h2 class="page-title">账号</h2>
+            <p class="page-subtitle" id="accSubtitle">多账号池 · 按积分自动择优</p>
+          </div>
+          <div class="page-actions">
+            <select id="accStrategy" title="路由策略">
+              <option value="credits">积分优先</option>
+              <option value="round_robin">轮询</option>
+            </select>
+            <button class="btn btn--ghost" id="accImport">导入本机账号</button>
+            <button class="btn btn--ghost" id="accRefresh">刷新</button>
+          </div>
+        </div>
+
+        <div class="stat-grid" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+          <section class="acrylic card pad-sm stat">
+            <span class="stat-label mono">账号总数</span>
+            <div class="stat-value" id="accTotal">—</div>
+            <div class="stat-foot">存于 <span class="mono">.doubao2api-accounts.json</span></div>
+          </section>
+          <section class="acrylic card pad-sm stat">
+            <span class="stat-label mono">可用账号</span>
+            <div class="stat-value" id="accUsable">—</div>
+            <div class="stat-foot" id="accNext">下一个：—</div>
+          </section>
+          <section class="acrylic card pad-sm stat">
+            <span class="stat-label mono">已知积分合计</span>
+            <div class="stat-value" id="accCredits">—</div>
+            <div class="stat-foot">未填积分的账号不计入</div>
+          </section>
+        </div>
+
+        <div class="grid-1">
+          <section class="acrylic card pad-md">
+            <header class="card-head">
+              <div>
+                <h3 class="card-title">账号池</h3>
+                <p class="card-sub">积分高的先上；调用失败自动换下一个号</p>
+              </div>
+            </header>
+            <div class="table-wrap">
+              <table class="table" id="accTable">
+                <thead>
+                  <tr><th>名称</th><th class="num">积分</th><th>状态</th><th>最近使用</th><th class="num">请求</th><th>操作</th></tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+            <footer class="card-foot">
+              <span class="aux">账号为空时自动使用本机客户端登录态；Cookie 只存本机，面板不回传明文。</span>
+            </footer>
+          </section>
+        </div>
+
+        <div class="grid-2">
+          <section class="acrylic card pad-md">
+            <header class="card-head">
+              <div><h3 class="card-title">添加账号</h3><p class="card-sub">粘贴一段完整的豆包 Cookie</p></div>
+            </header>
+            <label class="field">名称
+              <input type="text" id="newAccName" placeholder="例如：小号 A" autocomplete="off">
+            </label>
+            <label class="field" style="margin-top:10px">Cookie
+              <textarea id="newAccCookie" rows="4" placeholder="sessionid=...; sid_tt=...; uid_tt=..."></textarea>
+            </label>
+            <label class="field" style="margin-top:10px">积分（可留空）
+              <input type="text" id="newAccCredits" placeholder="例如：1200" autocomplete="off">
+            </label>
+            <label class="field" style="margin-top:10px">备注（可选）
+              <input type="text" id="newAccNote" placeholder="用途、到期时间等" autocomplete="off">
+            </label>
+            <footer class="card-foot"><button class="btn" id="accAdd">添加</button></footer>
+          </section>
+
+          <section class="acrylic card pad-md">
+            <header class="card-head"><div><h3 class="card-title">路由</h3><p class="card-sub">当前策略与选择顺序</p></div></header>
+            <dl class="kv">
+              <dt>策略</dt><dd id="accStrategyText">—</dd>
+              <dt>选择顺序</dt><dd id="accOrder">—</dd>
+              <dt>积分探测</dt><dd id="accProbe">—</dd>
+            </dl>
+            <footer class="card-foot"><span class="aux" id="accHint">—</span></footer>
           </section>
         </div>
       </section>
@@ -1072,6 +1172,8 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
               <dt>上游超时</dt><dd id="cfgTimeout">—</dd>
               <dt>Cookie 刷新</dt><dd id="cfgRefresh">—</dd>
               <dt>鉴权</dt><dd id="cfgAuth">—</dd>
+              <dt>账号策略</dt><dd id="cfgAccounts">—</dd>
+              <dt>积分探测</dt><dd id="cfgCredits">—</dd>
               <dt>设备标识</dt><dd class="mono" id="cfgDevice">—</dd>
             </dl>
           </section>
@@ -1102,6 +1204,7 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
   const state = {
     models: [],
     overview: null,
+    accounts: null,
     chat: { running: false, abort: null, messages: [] },
   };
 
@@ -1178,6 +1281,7 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
   // ── 路由 ────────────────────────────────────────────────────────────────
   const VIEWS = {
     overview: "概览",
+    accounts: "账号",
     chat: "对话",
     models: "模型",
     access: "接入",
@@ -1203,6 +1307,7 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
     }
 
     if (view === "overview") loadOverview();
+    if (view === "accounts") loadAccounts();
     if (view === "models") loadModels();
     if (view === "chat") loadModels();
     if (view === "access" || view === "settings") loadOverview();
@@ -1217,6 +1322,14 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
       throw new Error("HTTP " + res.status + " " + text.slice(0, 200));
     }
     return res.json();
+  }
+
+  async function apiSend(path, method, body) {
+    return api(path, {
+      method,
+      headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
   }
 
   function badge(el, tone, label, pulse) {
@@ -1267,8 +1380,10 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
       badge($("#credBadge"), ok ? "success" : "danger", ok ? "可用" : "异常", ok);
 
       $("#statCred").textContent = ok ? "正常" : "异常";
-      $("#statCredFoot").textContent = data.health.credentials.source.startsWith("client:")
-        ? "客户端自动提取" : (cred.source === "env" ? "来自环境变量" : cred.source || "—");
+      const pool = data.accounts || { total: 0, usable: 0 };
+      const poolText = pool.total ? "账号池 " + pool.usable + "/" + pool.total : "未配置账号池";
+      $("#statCredFoot").textContent = poolText + " · " + (cred.source.startsWith("client:")
+        ? "客户端自动提取" : (cred.source === "env" ? "来自环境变量" : cred.source || "—"));
       $("#statVersion").textContent = "v" + data.service.version;
       $("#statUptime").textContent = "已运行 " + data.service.uptime_human;
       setLoading(false);
@@ -1280,7 +1395,7 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
       $("#credMissing").textContent = (cred.missing && cred.missing.length) ? cred.missing.join(", ") : "无";
       $("#credAge").textContent = (cred.age_seconds ?? "—") + " 秒前";
       $("#credHint").textContent = ok
-        ? "Cookie 只在本机进程内存中使用，面板不落盘、不回传明文。"
+        ? "本机客户端的 Cookie 只在进程内存中使用；账号池里的 Cookie 存在本机 .doubao2api-accounts.json，面板不回传明文。"
         : "读取失败：" + (data.health.error || "登录态不完整") +
           " —— 豆包客户端运行时会独占 Cookies 文件，关闭客户端后点「刷新状态」重试，或设置 DOUBAO_COOKIE。";
 
@@ -1323,6 +1438,9 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
       $("#cfgTimeout").textContent = data.server.timeout + " 秒";
       $("#cfgRefresh").textContent = data.server.cookie_refresh_seconds + " 秒";
       $("#cfgAuth").textContent = data.server.auth_required ? "已启用" : "未启用";
+      $("#cfgAccounts").textContent =
+        data.server.account_strategy === "credits" ? "积分优先" : "轮询";
+      $("#cfgCredits").textContent = data.server.credits_probe ? "已配置端点" : "未配置（手动填写）";
       $("#cfgDevice").textContent = data.server.device_id_masked;
       $("#aboutVersion").textContent = "doubao2api v" + data.service.version + " · Python " + data.service.python;
     } catch (err) {
@@ -1401,6 +1519,252 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
     });
     if (current) select.value = current;
     else if (state.overview) select.value = state.overview.server.default_model;
+  }
+
+  // ── 账号 ────────────────────────────────────────────────────────────────
+  const STATUS_TONE = { ok: "success", invalid: "danger", exhausted: "warning" };
+  const STATUS_TEXT = { ok: "可用", invalid: "已失效", exhausted: "积分耗尽" };
+
+  function fmtAgo(ts) {
+    if (!ts) return "从未";
+    const diff = Date.now() / 1000 - ts;
+    if (diff < 60) return "刚刚";
+    if (diff < 3600) return Math.floor(diff / 60) + " 分钟前";
+    if (diff < 86400) return Math.floor(diff / 3600) + " 小时前";
+    return Math.floor(diff / 86400) + " 天前";
+  }
+
+  function miniBtn(label, onClick) {
+    const btn = document.createElement("button");
+    btn.className = "mini-btn";
+    btn.textContent = label;
+    btn.style.marginRight = "6px";
+    btn.addEventListener("click", onClick);
+    return btn;
+  }
+
+  async function loadAccounts() {
+    let data;
+    try {
+      data = await api("/api/accounts");
+    } catch (err) {
+      $("#accSubtitle").textContent = "读取账号失败：" + (err.message || err);
+      return;
+    }
+    state.accounts = data;
+    $("#accSubtitle").textContent =
+      "多账号池 · " + data.total + " 个账号 · " + (data.strategy === "credits" ? "积分优先" : "轮询");
+    $("#accStrategy").value = data.strategy;
+    $("#accTotal").textContent = data.total;
+    $("#accUsable").textContent = data.usable;
+    $("#accCredits").textContent = Number(data.known_credits || 0).toLocaleString();
+    $("#accStrategyText").textContent =
+      data.strategy === "credits" ? "积分优先（同分时最久未用优先）" : "轮询（最久未用优先）";
+    const next = (data.accounts || []).find((a) => a.id === data.next_id);
+    $("#accNext").textContent = next ? "下一个：" + next.name : "账号池为空，用本机客户端";
+    const order = (data.accounts || []).filter((a) => a.usable).map((a) => a.name);
+    $("#accOrder").textContent = order.length ? order.join(" → ") : "—";
+    $("#accProbe").textContent = data.credits_probe
+      ? "已启用自动探测（DOUBAO_CREDITS_ENDPOINT）"
+      : "未配置端点，请手动填写积分";
+    $("#accHint").textContent =
+      "失效（auth 错误）与积分耗尽的账号会被自动摘出轮换；修好后点「恢复」重新参与。";
+    renderAccounts(data);
+  }
+
+  function renderAccounts(data) {
+    const tbody = $("#accTable tbody");
+    tbody.textContent = "";
+    if (!data.accounts.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 6;
+      td.className = "muted";
+      td.textContent = "还没有账号：用下面的表单添加，或点「导入本机账号」把当前登录态存进来。";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    data.accounts.forEach((a) => {
+      const tr = document.createElement("tr");
+
+      const nameTd = document.createElement("td");
+      const nameInput = document.createElement("input");
+      nameInput.type = "text";
+      nameInput.className = "cell-input";
+      nameInput.value = a.name;
+      nameInput.addEventListener("change", () => patchAccount(a.id, { name: nameInput.value.trim() }));
+      nameTd.appendChild(nameInput);
+      tr.appendChild(nameTd);
+
+      const credTd = document.createElement("td");
+      credTd.className = "num";
+      const credInput = document.createElement("input");
+      credInput.type = "text";
+      credInput.className = "cell-input cell-credits";
+      credInput.placeholder = "未填";
+      credInput.value = a.credits === null || a.credits === undefined ? "" : String(a.credits);
+      credInput.addEventListener("change", () => {
+        const raw = credInput.value.trim();
+        patchAccount(a.id, { credits: raw === "" ? null : Number(raw) });
+      });
+      credTd.appendChild(credInput);
+      tr.appendChild(credTd);
+
+      const statusTd = document.createElement("td");
+      const statusBadge = document.createElement("span");
+      statusBadge.className = "badge";
+      statusTd.appendChild(statusBadge);
+      if (a.missing && a.missing.length) {
+        badge(statusBadge, "danger", "缺 " + a.missing.length + " 项", false);
+        statusTd.title = "缺少必需 cookie：" + a.missing.join(", ");
+      } else {
+        badge(statusBadge, STATUS_TONE[a.status] || "info", STATUS_TEXT[a.status] || a.status, false);
+        if (a.last_error) statusTd.title = a.last_error;
+      }
+      tr.appendChild(statusTd);
+
+      const usedTd = document.createElement("td");
+      usedTd.className = "muted";
+      usedTd.textContent = fmtAgo(a.last_used_at);
+      if (a.note) usedTd.title = a.note;
+      tr.appendChild(usedTd);
+
+      const reqTd = document.createElement("td");
+      reqTd.className = "num mono";
+      reqTd.textContent = a.requests + (a.failures ? " / 失败 " + a.failures : "");
+      tr.appendChild(reqTd);
+
+      const opsTd = document.createElement("td");
+      opsTd.style.whiteSpace = "nowrap";
+      opsTd.appendChild(miniBtn("刷新积分", () => refreshAccount(a.id)));
+      opsTd.appendChild(miniBtn("换 Cookie", () => toggleCookieRow(tr, a)));
+      if (a.status !== "ok") {
+        opsTd.appendChild(miniBtn("恢复", () => patchAccount(a.id, { status: "ok" })));
+      }
+      opsTd.appendChild(miniBtn("删除", () => removeAccount(a)));
+      tr.appendChild(opsTd);
+
+      tbody.appendChild(tr);
+    });
+  }
+
+  async function patchAccount(id, changes, quiet) {
+    try {
+      await apiSend("/api/accounts/" + encodeURIComponent(id), "PATCH", changes);
+      if (!quiet) toast("已保存");
+      await loadAccounts();
+      return true;
+    } catch (err) {
+      toast("保存失败：" + (err.message || err));
+      await loadAccounts();
+      return false;
+    }
+  }
+
+  async function refreshAccount(id) {
+    try {
+      const result = await apiSend("/api/accounts/" + encodeURIComponent(id) + "/refresh", "POST", {});
+      toast(result.ok ? "积分已更新：" + result.credits : (result.message || "积分探测失败"));
+      await loadAccounts();
+    } catch (err) {
+      toast("探测失败：" + (err.message || err));
+    }
+  }
+
+  async function removeAccount(account) {
+    if (!confirm("删除账号「" + account.name + "」？")) return;
+    try {
+      await apiSend("/api/accounts/" + encodeURIComponent(account.id), "DELETE", undefined);
+      toast("已删除");
+      await loadAccounts();
+    } catch (err) {
+      toast("删除失败：" + (err.message || err));
+    }
+  }
+
+  function toggleCookieRow(mainRow, account) {
+    const existing = mainRow.nextElementSibling;
+    if (existing && existing.classList.contains("row-edit")) {
+      existing.remove();
+      return;
+    }
+    const row = document.createElement("tr");
+    row.className = "row-edit";
+    const td = document.createElement("td");
+    td.colSpan = 6;
+    const ta = document.createElement("textarea");
+    ta.rows = 3;
+    ta.placeholder = "粘贴新的完整 Cookie（面板不会回显旧值）";
+    const actions = document.createElement("div");
+    actions.className = "row-edit-actions";
+    const save = document.createElement("button");
+    save.className = "mini-btn";
+    save.textContent = "保存";
+    save.addEventListener("click", async () => {
+      const value = ta.value.trim();
+      if (!value) {
+        toast("Cookie 不能为空");
+        return;
+      }
+      if (await patchAccount(account.id, { cookie: value }, true)) row.remove();
+    });
+    const cancel = document.createElement("button");
+    cancel.className = "mini-btn";
+    cancel.textContent = "取消";
+    cancel.addEventListener("click", () => row.remove());
+    actions.appendChild(save);
+    actions.appendChild(cancel);
+    td.appendChild(ta);
+    td.appendChild(actions);
+    row.appendChild(td);
+    mainRow.after(row);
+  }
+
+  async function addAccount() {
+    const payload = {
+      name: $("#newAccName").value.trim(),
+      cookie: $("#newAccCookie").value.trim(),
+      note: $("#newAccNote").value.trim(),
+    };
+    const raw = $("#newAccCredits").value.trim();
+    if (raw) payload.credits = Number(raw);
+    if (!payload.cookie) {
+      toast("请先粘贴 Cookie");
+      return;
+    }
+    try {
+      await apiSend("/api/accounts", "POST", payload);
+      $("#newAccName").value = "";
+      $("#newAccCookie").value = "";
+      $("#newAccCredits").value = "";
+      $("#newAccNote").value = "";
+      toast("已添加");
+      await loadAccounts();
+    } catch (err) {
+      toast("添加失败：" + (err.message || err));
+    }
+  }
+
+  async function importClientAccount() {
+    try {
+      const acc = await apiSend("/api/accounts/import-client", "POST", {});
+      toast("已导入：" + acc.name);
+      await loadAccounts();
+    } catch (err) {
+      toast("导入失败：" + (err.message || err));
+    }
+  }
+
+  async function setStrategy(value) {
+    try {
+      await apiSend("/api/accounts/settings", "PUT", { strategy: value });
+      toast("策略已切换");
+      await loadAccounts();
+    } catch (err) {
+      toast("切换失败：" + (err.message || err));
+    }
   }
 
   // ── 对话 ────────────────────────────────────────────────────────────────
@@ -1574,9 +1938,13 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
   }
 
   // ── 事件绑定 ────────────────────────────────────────────────────────────
-  $("#refreshBtn").addEventListener("click", () => { state.models = []; loadOverview(); loadModels(); toast("已刷新"); });
+  $("#refreshBtn").addEventListener("click", () => { state.models = []; loadOverview(); loadModels(); loadAccounts(); toast("已刷新"); });
   $("#ovRefresh").addEventListener("click", () => { state.models = []; loadOverview(); });
   $("#modelsRefresh").addEventListener("click", () => { state.models = []; loadModels(); });
+  $("#accRefresh").addEventListener("click", loadAccounts);
+  $("#accAdd").addEventListener("click", addAccount);
+  $("#accImport").addEventListener("click", importClientAccount);
+  $("#accStrategy").addEventListener("change", (e) => setStrategy(e.target.value));
 
   $("#themeBtn").addEventListener("click", (event) => {
     const flip = () => {

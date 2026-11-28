@@ -107,6 +107,20 @@ class Settings:
     device_id: str = field(default_factory=lambda: _env_str("DOUBAO_DEVICE_ID", ""))
     web_id: str = field(default_factory=lambda: _env_str("DOUBAO_WEB_ID", ""))
 
+    # ── 多账号 ──────────────────────────────────────────────────────────────
+    # 路由策略：credits（积分优先）| round_robin（轮询）
+    account_strategy: str = field(
+        default_factory=lambda: _env_str("DOUBAO_ACCOUNT_STRATEGY", "credits")
+    )
+    # 积分查询端点（相对 base_url 或完整 URL）；留空则只能手填积分
+    credits_endpoint: str = field(
+        default_factory=lambda: _env_str("DOUBAO_CREDITS_ENDPOINT", "")
+    )
+    # 从积分响应里取值的路径，如 data.credit / data.0.amount
+    credits_path: str = field(
+        default_factory=lambda: _env_str("DOUBAO_CREDITS_PATH", "data.credit")
+    )
+
     # ── 模型 ────────────────────────────────────────────────────────────────
     default_model: str = field(
         default_factory=lambda: _env_str("DOUBAO_DEFAULT_MODEL", "deepseek-v4-flash")
@@ -120,6 +134,11 @@ class Settings:
     @property
     def config_file(self) -> Path:
         return PROJECT_ROOT / "config.json"
+
+    @property
+    def accounts_file(self) -> Path:
+        """多账号池（含 cookie，属于敏感文件，已在 .gitignore 里）。"""
+        return PROJECT_ROOT / ".doubao2api-accounts.json"
 
     def load_overrides(self) -> None:
         """可选的 config.json 覆盖（仅覆盖显式出现的字段）。"""

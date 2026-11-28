@@ -102,6 +102,17 @@ class RequestOptions:
     device_name: str = ""
 
 
+@dataclass
+class UpstreamSession:
+    """一次调用用到的账号面信息（多账号池按此切换）。"""
+
+    cookie_header: str
+    device_id: str = ""
+    web_id: str = ""
+    label: str = ""
+    account_id: str = ""
+
+
 class UpstreamClient:
     """单账号豆包上游客户端。"""
 
@@ -135,9 +146,10 @@ class UpstreamClient:
             self._client = None
 
     # -- 设备面 query -------------------------------------------------------
-    def _build_query(self) -> str:
+    def _build_query(self, device_id: str = "", web_id: str = "") -> str:
         s = self.settings
-        device = self.device_id
+        device = device_id or self.device_id
+        web = web_id or self.web_id
         pairs: List[Tuple[str, str]] = [
             ("aid", "582478"),
             ("real_aid", "582478"),
@@ -161,7 +173,7 @@ class UpstreamClient:
             ("tz_name", "Asia/Shanghai"),
             ("use-olympus-account", "1"),
             ("version_code", "20800"),
-            ("web_id", self.web_id),
+            ("web_id", web),
             ("web_platform", "desktop"),
             ("web_tab_id", str(uuid.uuid4())),
         ]
@@ -182,7 +194,9 @@ class UpstreamClient:
         )
 
     # -- 请求体 -------------------------------------------------------------
-    def build_body(self, text: str, spec: ModelSpec, opts: RequestOptions) -> Dict[str, Any]:
+    def build_body(
+        self, text: str, spec: ModelSpec, opts: RequestOptions, device_id: str = ""
+    ) -> Dict[str, Any]:
         now_ms = int(time.time() * 1000)
         local_conv = f"local_{now_ms * 1000}"
         message_id = str(uuid.uuid4())
@@ -254,7 +268,7 @@ class UpstreamClient:
             "device_name": opts.device_name,
             "folder_name": "",
             "local_app_id": "582478",
-            "local_device_id": self.device_id,
+            "local_device_id": device_id or self.device_id,
             "workspace": "",
         }
         init_ext["agent_task_param"] = _compact_json(task_param)
@@ -351,10 +365,12 @@ class UpstreamClient:
         spec: ModelSpec,
         opts: RequestOptions,
         *,
+        session: Optional["UpstreamSession"] = None,
         attempts: Optional[int] = None,
     ) -> AsyncIterator["StreamEvent"]:
         """执行一次对话，产出规整化事件。
 
+        session 为空时用本机客户端登录态；多账号池会显式传入。
         自动重试可重试错误（频控 710022002）。
         """
         max_attempts = 1 + (self.settings.max_retries if attempts is None else attempts)
@@ -363,7 +379,7 @@ class UpstreamClient:
         for attempt in range(max_attempts):
             async with self._semaphore:
                 try:
-                    async for event in self._stream_once(prompt, spec, opts):
+                    async for event in self._stream_once(prompt, spec, opts, session):
                         yield event
                     return
                 except UpstreamError as exc:
@@ -388,18 +404,32 @@ class UpstreamClient:
             raise last_error
 
     async def _stream_once(
-        self, prompt: str, spec: ModelSpec, opts: RequestOptions
+        self,
+        prompt: str,
+        spec: ModelSpec,
+        opts: RequestOptions,
+        session: Optional["UpstreamSession"] = None,
     ) -> AsyncIterator["StreamEvent"]:
-        creds = self.credentials.get()
-        if not creds.ok:
-            raise UpstreamError(
-                "缺少登录态 cookie: " + ", ".join(creds.missing), kind="auth"
+        if session is None:
+            creds = self.credentials.get()
+            if not creds.ok:
+                raise UpstreamError(
+                    "缺少登录态 cookie: " + ", ".join(creds.missing), kind="auth"
+                )
+            session = UpstreamSession(
+                cookie_header=creds.cookie_header,
+                device_id=self.device_id,
+                web_id=self.web_id,
+                label="本机客户端",
             )
+        elif not session.cookie_header:
+            raise UpstreamError("该账号没有可用 cookie", kind="auth")
 
-        body = self.build_body(prompt, spec, opts)
-        url = f"{self.settings.base_url.rstrip('/')}{COMPLETION_PATH}?{self._build_query()}"
+        body = self.build_body(prompt, spec, opts, session.device_id)
+        query = self._build_query(session.device_id, session.web_id)
+        url = f"{self.settings.base_url.rstrip('/')}{COMPLETION_PATH}?{query}"
         payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        headers = self._build_headers(creds.cookie_header)
+        headers = self._build_headers(session.cookie_header)
 
         client = self._get_client()
         log.debug("POST %s model=%s work=%s", COMPLETION_PATH, spec.name, spec.work)

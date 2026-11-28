@@ -107,6 +107,7 @@ print(resp.choices[0].message.content)
 | 页面 | 内容 |
 |---|---|
 | **概览** | 登录态（来源 / sessionid 脱敏 / 缺失字段 / 缓存年龄）、模型数、上游并发、版本与运行时长、快速接入片段、模型速览 |
+| **账号** | 多账号池：增删改、行内改积分、换 Cookie、刷新积分、恢复状态、切换路由策略，并显示下一个会被选中的账号 |
 | **对话** | 选模型、思考强度（low / medium / high）、流式开关，实时显示 `reasoning_content` 折叠块、耗时、首字延迟、token 估算与会话 ID，可中途停止 |
 | **模型** | `/v1/models` 全量表格（模式、`model_item_key`、上下文窗口），一键复制 ID 或跳到对话 |
 | **接入** | Base URL、端点清单、curl / Python SDK / 第三方客户端配置说明，均可一键复制 |
@@ -142,6 +143,27 @@ print(resp.choices[0].message.content)
 | 手动兜底 | 设 `DOUBAO_COOKIE` 可直接跳过客户端提取 |
 | 频控重试 | `710022002` 自动指数退避重试；`710012000` 直接 401；风控滑块 `710022004` 不重试 |
 | 并发控制 | 默认串行（豆包对并发敏感），可调 `DOUBAO_MAX_CONCURRENCY` |
+| 多账号池 | 存多个账号，按积分从高到低自动选号；失效 / 积分耗尽自动摘出并换号重试 |
+
+### 多账号池
+
+配置了账号后，每次请求都会**按积分从高到低**挑一个账号；积分未知的排后面，同分时最久未用的优先。
+账号为空时自动退回本机客户端登录态，行为与单账号版本一致。
+
+- 账号存在 `.doubao2api-accounts.json`（含 Cookie，已 gitignore，不会入库）
+- 面板「账号」页可增删改、行内改积分、换 Cookie、「导入本机账号」把当前登录态存成一个账号
+- 换号时机会：**正文还没开始吐**之前遇到 `auth`（失效）/ `risk`（风控）/ `rate`（频控）错误会自动换下一个号；
+  已经吐出正文就只报错不换号，避免下游收到半截内容
+- 失败记账：`auth` 错误把账号标成「已失效」，「积分 / 额度 / 余额 / quota」类报错把积分归零并标记「积分耗尽」，
+  两者都会退出轮换；修好后在面板点「恢复」（或重新填积分）即可重新参与
+- 路由策略：`credits`（默认，积分优先）/ `round_robin`（轮询），面板右上角随时切换
+
+积分怎么来（豆包没有公开的积分接口，所以给了三条路）：
+
+1. **手填**：面板里直接填，最省事也最准；
+2. **自动探测**：配置 `DOUBAO_CREDITS_ENDPOINT`（相对 `base_url` 或完整 URL）和 `DOUBAO_CREDITS_PATH`
+   （JSON 取值路径，如 `data.credit`），点「刷新积分」即可拉取；端点不可用时只返回提示，不影响调用；
+3. **不填**：退化成「最久未用优先」，靠失败标记把不能用的号摘掉。
 
 ## 模型清单
 
@@ -182,6 +204,9 @@ print(resp.choices[0].message.content)
 | `DOUBAO_TIMEOUT` | `300` | 上游超时（秒） |
 | `DOUBAO_COOKIE_REFRESH` | `300` | Cookie 缓存刷新间隔（秒） |
 | `DOUBAO_DEVICE_ID` / `DOUBAO_WEB_ID` | 自动生成 | 设备面参数，自动持久化到 `.doubao2api-state.json` |
+| `DOUBAO_ACCOUNT_STRATEGY` | `credits` | 多账号路由策略：`credits` 积分优先 / `round_robin` 轮询 |
+| `DOUBAO_CREDITS_ENDPOINT` | 空 | 积分查询端点（相对路径或完整 URL），留空则只能手填积分 |
+| `DOUBAO_CREDITS_PATH` | `data.credit` | 从积分响应里取值的 JSON 路径 |
 | `DOUBAO_LOG_LEVEL` | `info` | 日志级别 |
 
 ### 鉴权（强制，不可关闭）
@@ -226,6 +251,13 @@ curl http://127.0.0.1:9876/v1/models \
 | GET | `/healthz` | 否 | 健康检查（含登录态摘要） |
 | GET | `/api/panel-key` | 否（仅回环） | 面板自举取密钥 |
 | GET | `/api/overview` | 是 | 面板只读快照 |
+| GET | `/api/accounts` | 是 | 账号池快照（积分 / 状态 / 使用次数 / 下一个选中的账号） |
+| POST | `/api/accounts` | 是 | 新增账号（`name` / `cookie` / `credits` / `note`） |
+| POST | `/api/accounts/import-client` | 是 | 把本机客户端登录态存成一个账号 |
+| PUT | `/api/accounts/settings` | 是 | 切换路由策略（`strategy`） |
+| PATCH | `/api/accounts/{id}` | 是 | 改名称 / Cookie / 积分 / 备注 / 状态 |
+| DELETE | `/api/accounts/{id}` | 是 | 删除账号 |
+| POST | `/api/accounts/{id}/refresh` | 是 | 探测积分（需配 `DOUBAO_CREDITS_ENDPOINT`） |
 | GET | `/v1/models` | 是 | 模型列表 |
 | GET | `/v1/models/{id}` | 是 | 单个模型 |
 | POST | `/v1/chat/completions` | 是 | 对话补全（`stream` 支持） |
@@ -282,6 +314,7 @@ doubao2api/
 └── doubao2api/
     ├── config.py             配置（环境变量 / .env / config.json）
     ├── credentials.py        客户端 Cookie 提取与解密
+    ├── accounts.py           多账号池（积分路由 / 失败标记 / 积分探测）
     ├── models.py             模型目录与档位映射
     ├── upstream.py           /chat/completion 客户端 + SSE 解析
     ├── openai_api.py         OpenAI 协议翻译

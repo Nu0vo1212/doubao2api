@@ -9,7 +9,7 @@ import platform
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -17,11 +17,14 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__
+from .accounts import STRATEGIES, AccountStore, probe_credits
 from .config import Settings, get_settings
 from .credentials import (
     CredentialStore,
+    build_cookie_header,
     load_or_create_api_key,
     load_or_create_device_identity,
+    parse_cookie_string,
 )
 from .models import (
     ModelSpec,
@@ -37,7 +40,13 @@ from .openai_api import (
     model_object,
     new_completion_id,
 )
-from .upstream import RequestOptions, StreamEvent, UpstreamClient, UpstreamError
+from .upstream import (
+    RequestOptions,
+    StreamEvent,
+    UpstreamClient,
+    UpstreamError,
+    UpstreamSession,
+)
 
 log = logging.getLogger("doubao2api.server")
 
@@ -64,6 +73,8 @@ class AppState:
         self.device_id, self.web_id = load_or_create_device_identity(
             settings.state_file, settings.device_id, settings.web_id
         )
+        # 多账号池；为空时自动退回本机客户端登录态
+        self.accounts = AccountStore(settings.accounts_file, settings.account_strategy)
         self.upstream = UpstreamClient(
             settings, self.credentials, self.device_id, self.web_id
         )
@@ -97,6 +108,16 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 log.warning("登录态不完整，缺少: %s", ", ".join(creds.missing))
         except Exception as exc:  # noqa: BLE001
             log.warning("初始化登录态失败: %s", exc)
+        pool = state.accounts.snapshot()
+        if pool["total"]:
+            log.info(
+                "账号池：%d 个账号，%d 个可用，路由策略 %s",
+                pool["total"],
+                pool["usable"],
+                pool["strategy"],
+            )
+        else:
+            log.info("账号池为空，使用本机客户端登录态")
         try:
             yield
         finally:
@@ -149,6 +170,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 "POST /v1/chat/completions",
                 "GET /healthz",
                 "GET /api/overview",
+                "GET /api/accounts",
             ],
             "models": len(list_models()),
             "auth_required": bool(settings.api_key),
@@ -179,6 +201,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             health = {"status": "error", "credentials": {}, "error": str(exc)}
 
         uptime = int(time.time() - started_at)
+        pool = state.accounts.snapshot()
         device_id = state.device_id or ""
         masked_device = (
             f"{device_id[:4]}…{device_id[-4:]}" if len(device_id) > 12 else "***"
@@ -192,6 +215,11 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 "uptime_human": _human_duration(uptime),
             },
             "health": health,
+            "accounts": {
+                "total": pool["total"],
+                "usable": pool["usable"],
+                "strategy": pool["strategy"],
+            },
             "server": {
                 "host": settings.host,
                 "port": settings.port,
@@ -202,10 +230,119 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 "timeout": settings.timeout,
                 "cookie_refresh_seconds": settings.cookie_refresh_seconds,
                 "device_id_masked": masked_device,
+                "account_strategy": pool["strategy"],
+                "credits_probe": bool((settings.credits_endpoint or "").strip()),
             },
             "models": [model_object(spec) for spec in list_models()],
         }
         return JSONResponse(payload)
+
+    # ── 账号池 ──────────────────────────────────────────────────────────
+    @app.get("/api/accounts", dependencies=[Depends(require_auth)])
+    async def api_accounts(request: Request) -> JSONResponse:
+        """账号列表 + 路由策略 + 下一个会被选中的账号。"""
+        payload = ctx(request).accounts.snapshot()
+        payload["credits_probe"] = bool((settings.credits_endpoint or "").strip())
+        return JSONResponse(payload)
+
+    @app.post("/api/accounts", dependencies=[Depends(require_auth)])
+    async def api_accounts_create(request: Request) -> JSONResponse:
+        state: AppState = ctx(request)
+        body = await _json_object(request)
+        cookie = str(body.get("cookie") or "").strip()
+        if not cookie:
+            raise HTTPException(status_code=400, detail="cookie 不能为空")
+        header, missing = build_cookie_header(parse_cookie_string(cookie))
+        if missing:
+            raise HTTPException(
+                status_code=400, detail="cookie 缺少必需项: " + ", ".join(missing)
+            )
+        account = state.accounts.create(
+            name=str(body.get("name") or ""),
+            cookie=cookie,
+            credits=_credits_of(body),
+            device_id=str(body.get("device_id") or ""),
+            web_id=str(body.get("web_id") or ""),
+            note=str(body.get("note") or ""),
+        )
+        log.info("新增账号「%s」", account.name)
+        return JSONResponse(account.summary(), status_code=201)
+
+    @app.post("/api/accounts/import-client", dependencies=[Depends(require_auth)])
+    async def api_accounts_import(request: Request) -> JSONResponse:
+        """把本机豆包客户端的登录态存成一个账号。"""
+        state: AppState = ctx(request)
+        body = await _json_object(request)
+        try:
+            creds = state.credentials.get(force=True)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"读取本机登录态失败: {exc}")
+        if not creds.ok:
+            raise HTTPException(
+                status_code=400, detail="本机登录态不完整: " + ", ".join(creds.missing)
+            )
+        account = state.accounts.create(
+            name=str(body.get("name") or "本机客户端"),
+            cookie=creds.cookie_header,
+            credits=_credits_of(body),
+            device_id=state.device_id,
+            web_id=state.web_id,
+            note=str(body.get("note") or "由本机客户端导入"),
+        )
+        log.info("导入本机账号「%s」", account.name)
+        return JSONResponse(account.summary(), status_code=201)
+
+    @app.put("/api/accounts/settings", dependencies=[Depends(require_auth)])
+    async def api_accounts_settings(request: Request) -> JSONResponse:
+        state: AppState = ctx(request)
+        body = await _json_object(request)
+        strategy = str(body.get("strategy") or "").strip()
+        if not state.accounts.set_strategy(strategy):
+            raise HTTPException(
+                status_code=400, detail="strategy 只能是 " + " / ".join(STRATEGIES)
+            )
+        return JSONResponse(state.accounts.snapshot())
+
+    @app.patch("/api/accounts/{account_id}", dependencies=[Depends(require_auth)])
+    async def api_accounts_update(account_id: str, request: Request) -> JSONResponse:
+        state: AppState = ctx(request)
+        body = await _json_object(request)
+        changes: Dict[str, Any] = {}
+        for key in ("name", "cookie", "device_id", "web_id", "note", "status"):
+            if key in body:
+                changes[key] = body[key]
+        if "cookie" in changes:
+            header, missing = build_cookie_header(
+                parse_cookie_string(str(changes["cookie"] or ""))
+            )
+            if missing:
+                raise HTTPException(
+                    status_code=400, detail="cookie 缺少必需项: " + ", ".join(missing)
+                )
+        if "credits" in body:
+            changes["credits"] = _credits_of(body)
+        account = state.accounts.update(account_id, **changes)
+        if account is None:
+            raise HTTPException(status_code=404, detail="账号不存在")
+        return JSONResponse(account.summary())
+
+    @app.post("/api/accounts/{account_id}/refresh", dependencies=[Depends(require_auth)])
+    async def api_accounts_refresh(account_id: str, request: Request) -> JSONResponse:
+        state: AppState = ctx(request)
+        account = state.accounts.get(account_id)
+        if account is None:
+            raise HTTPException(status_code=404, detail="账号不存在")
+        result = await probe_credits(settings, account)
+        if result.get("ok") and result.get("credits") is not None:
+            account = state.accounts.set_credits(account_id, result["credits"]) or account
+        return JSONResponse({**result, "account": account.summary()})
+
+    @app.delete("/api/accounts/{account_id}", dependencies=[Depends(require_auth)])
+    async def api_accounts_remove(account_id: str, request: Request) -> JSONResponse:
+        state: AppState = ctx(request)
+        if not state.accounts.delete(account_id):
+            raise HTTPException(status_code=404, detail="账号不存在")
+        return JSONResponse({"ok": True, "id": account_id})
 
     @app.get("/healthz")
     async def healthz(request: Request) -> JSONResponse:
@@ -275,14 +412,14 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         if stream:
             return StreamingResponse(
                 _stream_response(
-                    state.upstream, prompt, spec, options, include_usage, body.get("model") or spec.name
+                    state, prompt, spec, options, include_usage, body.get("model") or spec.name
                 ),
                 media_type="text/event-stream",
                 headers=SSE_HEADERS,
             )
 
         return await _collect_response(
-            state.upstream, prompt, spec, options, body.get("model") or spec.name
+            state, prompt, spec, options, body.get("model") or spec.name
         )
 
     # ── 旧版 completions（简单兼容） ─────────────────────────────────────
@@ -309,36 +446,39 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
         if body.get("stream"):
             async def legacy_stream() -> AsyncIterator[bytes]:
-                async for event in state.upstream.stream(prompt, spec, options):
-                    if event.kind == "error":
-                        yield _sse({"error": error_body(event.error.message, event.error.kind, event.error.code)})
-                        yield b"data: [DONE]\n\n"
-                        return
-                    if event.kind == "text":
-                        yield _sse(
-                            {
-                                "id": completion_id,
-                                "object": "text_completion",
-                                "created": created,
-                                "model": spec.name,
-                                "choices": [{"index": 0, "text": event.text, "finish_reason": None}],
-                            }
-                        )
-                    elif event.kind == "done":
-                        yield _sse(
-                            {
-                                "id": completion_id,
-                                "object": "text_completion",
-                                "created": created,
-                                "model": spec.name,
-                                "choices": [{"index": 0, "text": "", "finish_reason": "stop"}],
-                            }
-                        )
+                try:
+                    async for event in _events_with_failover(state, prompt, spec, options):
+                        if event.kind == "error":
+                            yield _sse({"error": error_body(event.error.message, event.error.kind, event.error.code)})
+                            yield b"data: [DONE]\n\n"
+                            return
+                        if event.kind == "text":
+                            yield _sse(
+                                {
+                                    "id": completion_id,
+                                    "object": "text_completion",
+                                    "created": created,
+                                    "model": spec.name,
+                                    "choices": [{"index": 0, "text": event.text, "finish_reason": None}],
+                                }
+                            )
+                        elif event.kind == "done":
+                            yield _sse(
+                                {
+                                    "id": completion_id,
+                                    "object": "text_completion",
+                                    "created": created,
+                                    "model": spec.name,
+                                    "choices": [{"index": 0, "text": "", "finish_reason": "stop"}],
+                                }
+                            )
+                except UpstreamError as exc:
+                    yield _sse({"error": error_body(exc.message, exc.kind, exc.code)})
                 yield b"data: [DONE]\n\n"
 
             return StreamingResponse(legacy_stream(), media_type="text/event-stream", headers=SSE_HEADERS)
 
-        text, error = await _collect_text(state.upstream, prompt, spec, options)
+        text, error = await _collect_text(state, prompt, spec, options)
         if error is not None:
             return JSONResponse(
                 error_body(error.message, error.kind, error.code), status_code=error.http_status
@@ -374,12 +514,138 @@ def _sse(payload: Dict[str, Any]) -> bytes:
     return ("data: " + json.dumps(payload, ensure_ascii=False) + "\n\n").encode("utf-8")
 
 
+async def _json_object(request: Request) -> Dict[str, Any]:
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="invalid JSON body")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="body must be a JSON object")
+    return body
+
+
+def _credits_of(body: Dict[str, Any]) -> Optional[int]:
+    value = body.get("credits")
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    try:
+        return int(float(str(value).strip()))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="credits 必须是数字")
+
+
+def _sessions(state: AppState) -> List[UpstreamSession]:
+    """按路由策略排出本轮要尝试的账号；账号池为空时退回本机客户端。"""
+    sessions: List[UpstreamSession] = []
+    for account in state.accounts.candidates():
+        header, missing = account.header()
+        if missing:
+            log.warning("账号「%s」cookie 缺少 %s，跳过", account.name, ", ".join(missing))
+            continue
+        sessions.append(
+            UpstreamSession(
+                cookie_header=header,
+                device_id=account.device_id,
+                web_id=account.web_id,
+                label=account.name,
+                account_id=account.id,
+            )
+        )
+    if sessions:
+        return sessions
+
+    try:
+        creds = state.credentials.get()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("读取本机登录态失败: %s", exc)
+        return []
+    if not creds.ok:
+        return []
+    return [
+        UpstreamSession(
+            cookie_header=creds.cookie_header,
+            device_id=state.device_id,
+            web_id=state.web_id,
+            label="本机客户端",
+        )
+    ]
+
+
+async def _events_with_failover(
+    state: AppState, prompt: str, spec: ModelSpec, options: RequestOptions
+) -> AsyncIterator[StreamEvent]:
+    """带账号切换的事件流。
+
+    已经吐出正文之后就不能换号了（下游已收到半截内容），所以先缓冲事件，
+    直到出现第一个正文/思考增量才「提交」；提交前的 auth / 风控 / 频控错误
+    会换下一个账号重试。
+    """
+    sessions = _sessions(state)
+    if not sessions:
+        raise UpstreamError(
+            "没有可用账号：请在面板「账号」页添加，或先登录豆包客户端", kind="auth"
+        )
+
+    last_error: Optional[UpstreamError] = None
+    for index, session in enumerate(sessions):
+        buffered: List[StreamEvent] = []
+        committed = False
+        error: Optional[UpstreamError] = None
+        try:
+            async for event in state.upstream.stream(
+                prompt, spec, options, session=session
+            ):
+                if event.kind == "error":
+                    error = event.error
+                    break
+                if not committed:
+                    buffered.append(event)
+                    if event.kind in ("text", "reasoning"):
+                        # 一旦有正文就记成功：下游可能拿到 body_end 就断开流
+                        if session.account_id:
+                            state.accounts.mark_success(session.account_id)
+                        committed = True
+                        for item in buffered:
+                            yield item
+                        buffered = []
+                    continue
+                yield event
+        except asyncio.CancelledError:
+            raise
+        except UpstreamError as exc:
+            error = exc
+
+        if error is None:
+            for item in buffered:
+                yield item
+            if session.account_id and not committed:
+                state.accounts.mark_success(session.account_id)
+            return
+
+        last_error = error
+        if session.account_id:
+            state.accounts.mark_failure(session.account_id, error)
+        switchable = (
+            not committed
+            and index + 1 < len(sessions)
+            and error.kind in ("auth", "risk", "rate")
+        )
+        if not switchable:
+            raise error
+        log.warning(
+            "账号「%s」调用失败（%s），切换到下一个账号", session.label, error.message
+        )
+
+    if last_error is not None:
+        raise last_error
+
+
 async def _collect_text(
-    upstream: UpstreamClient, prompt: str, spec: ModelSpec, options: RequestOptions
+    state: AppState, prompt: str, spec: ModelSpec, options: RequestOptions
 ) -> tuple[str, Optional[UpstreamError]]:
     parts = []
     try:
-        async for event in upstream.stream(prompt, spec, options):
+        async for event in _events_with_failover(state, prompt, spec, options):
             if event.kind == "error":
                 return "", event.error
             if event.kind == "text":
@@ -390,13 +656,13 @@ async def _collect_text(
 
 
 async def _collect_response(
-    upstream: UpstreamClient, prompt: str, spec: ModelSpec, options: RequestOptions, model_name: str
+    state: AppState, prompt: str, spec: ModelSpec, options: RequestOptions, model_name: str
 ):
     parts = []
     reasoning_parts = []
     conversation_id = ""
     try:
-        async for event in upstream.stream(prompt, spec, options):
+        async for event in _events_with_failover(state, prompt, spec, options):
             if event.kind == "error":
                 return JSONResponse(
                     error_body(event.error.message, event.error.kind, event.error.code),
@@ -430,7 +696,7 @@ async def _collect_response(
 
 
 async def _stream_response(
-    upstream: UpstreamClient,
+    state: AppState,
     prompt: str,
     spec: ModelSpec,
     options: RequestOptions,
@@ -452,7 +718,7 @@ async def _stream_response(
 
     text_parts = []
     try:
-        async for event in upstream.stream(prompt, spec, options):
+        async for event in _events_with_failover(state, prompt, spec, options):
             if event.kind == "text":
                 text_parts.append(event.text)
                 yield _sse(

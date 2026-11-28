@@ -4,6 +4,7 @@ __pycache__/
 venv/
 .env
 .doubao2api-state.json
+.doubao2api-accounts.json
 config.json
 *.log
 
