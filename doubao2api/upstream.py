@@ -361,8 +361,8 @@ class UpstreamClient:
         }
 
     # -- 积分查询 -----------------------------------------------------------
-    async def fetch_credits(self, session: Optional["UpstreamSession"] = None) -> int:
-        """查询账号积分余额。
+    async def fetch_credits(self, session: Optional["UpstreamSession"] = None) -> Dict[str, Any]:
+        """查询账号积分余额，并带一点上下文（待领取任务 / 是否有过记录）。
 
         用的是豆包积分面板背后的接口，必须带设备面 query，否则网关只回
         ``710010702 系统错误``。端点/取值路径都可用配置覆盖。
@@ -390,7 +390,7 @@ class UpstreamClient:
 
         try:
             response = await self._get_client().post(
-                url, headers=headers, json={"need_tasks": False}
+                url, headers=headers, json={"need_tasks": True}
             )
         except httpx.HTTPError as exc:
             raise UpstreamError(f"积分查询连接失败: {exc}", kind="transport") from exc
@@ -420,9 +420,42 @@ class UpstreamClient:
                 f"积分响应里没有 {self.settings.credits_path}", kind="upstream"
             )
         try:
-            return int(float(value))
+            credits = int(float(value))
         except (TypeError, ValueError):
             raise UpstreamError(f"积分不是数字: {value!r}", kind="upstream")
+
+        data = payload.get("data") if isinstance(payload, dict) else None
+        tasks = (data or {}).get("optional_tasks") or []
+        pending = 0
+        for task in tasks if isinstance(tasks, list) else []:
+            if isinstance(task, dict) and str(task.get("button_status")) == "1":
+                pending += 1
+
+        return {
+            "credits": credits,
+            "pending_tasks": pending,
+            "has_history": await self._credit_has_history(session, query, headers),
+        }
+
+    async def _credit_has_history(
+        self, session: "UpstreamSession", query: str, headers: Dict[str, str]
+    ) -> Optional[bool]:
+        """有没有积分获得/消耗记录；查不到就返回 None，不当作失败。"""
+        url = (
+            f"{self.settings.base_url.rstrip('/')}"
+            f"/commerce/benefit_supply/credit/get_credit_usage_history?{query}"
+        )
+        try:
+            response = await self._get_client().post(url, headers=headers, json={"size": 10})
+            payload = response.json()
+        except (httpx.HTTPError, ValueError):
+            return None
+        if response.status_code != 200 or not isinstance(payload, dict):
+            return None
+        if payload.get("code") not in (None, 0):
+            return None
+        items = (payload.get("data") or {}).get("items") or []
+        return bool(items)
 
     # -- 主入口 -------------------------------------------------------------
     async def stream(

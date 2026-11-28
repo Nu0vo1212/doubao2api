@@ -353,7 +353,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             account_id=account.id,
         )
         try:
-            credits = await state.upstream.fetch_credits(session)
+            result = await state.upstream.fetch_credits(session)
         except UpstreamError as exc:
             if exc.kind == "auth":
                 state.accounts.mark_failure(account.id, exc)
@@ -366,8 +366,24 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                     "account": refreshed.summary(),
                 }
             )
-        updated = state.accounts.set_credits(account_id, credits) or account
-        return JSONResponse({"ok": True, "credits": credits, "message": "ok", "account": updated.summary()})
+
+        notes = []
+        if result["pending_tasks"]:
+            notes.append(f"待领取任务 {result['pending_tasks']} 个")
+        if result["has_history"] is False:
+            notes.append("从无积分记录")
+        note = " · ".join(notes)
+        updated = state.accounts.set_credits(account_id, result["credits"], note) or account
+        return JSONResponse(
+            {
+                "ok": True,
+                "credits": result["credits"],
+                "pending_tasks": result["pending_tasks"],
+                "has_history": result["has_history"],
+                "message": note or "ok",
+                "account": updated.summary(),
+            }
+        )
 
     @app.delete("/api/accounts/{account_id}", dependencies=[Depends(require_auth)])
     async def api_accounts_remove(account_id: str, request: Request) -> JSONResponse:

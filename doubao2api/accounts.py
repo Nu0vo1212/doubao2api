@@ -44,6 +44,7 @@ class Account:
     web_id: str = ""
     credits: Optional[int] = None
     credits_updated_at: float = 0.0
+    credits_note: str = ""
     last_used_at: float = 0.0
     requests: int = 0
     failures: int = 0
@@ -71,6 +72,7 @@ class Account:
             "sessionid": masked,
             "credits": self.credits,
             "credits_updated_at": self.credits_updated_at,
+            "credits_note": self.credits_note,
             "status": self.status,
             "note": self.note,
             "device_id": self.device_id,
@@ -260,11 +262,15 @@ class AccountStore:
                 acc.credits_updated_at = time.time()
             self._save()
 
-    def set_credits(self, account_id: str, credits: Optional[int]) -> Optional[Account]:
+    def set_credits(
+        self, account_id: str, credits: Optional[int], note: str = ""
+    ) -> Optional[Account]:
         with self._lock:
             acc = self.update(account_id, credits=credits)
-            if acc is not None and credits is not None and credits > 0 and acc.status == "exhausted":
-                acc.status = "ok"
+            if acc is not None:
+                acc.credits_note = (note or "")[:120]
+                if credits is not None and credits > 0 and acc.status == "exhausted":
+                    acc.status = "ok"
                 self._save()
             return acc
 
@@ -312,6 +318,7 @@ def _from_dict(raw: Dict[str, Any]) -> Account:
         web_id=_text("web_id"),
         credits=credits,
         credits_updated_at=_number("credits_updated_at"),
+        credits_note=_text("credits_note"),
         last_used_at=_number("last_used_at"),
         requests=int(_number("requests")),
         failures=int(_number("failures")),

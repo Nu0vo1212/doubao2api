@@ -1663,6 +1663,13 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
         patchAccount(a.id, { credits: raw === "" ? null : Number(raw) });
       });
       credTd.appendChild(credInput);
+      if (a.credits_note) {
+        const note = document.createElement("div");
+        note.className = "aux";
+        note.style.cssText = "font-size:10px;line-height:1.4;margin-top:2px;text-align:right";
+        note.textContent = a.credits_note;
+        credTd.appendChild(note);
+      }
       tr.appendChild(credTd);
 
       const statusTd = document.createElement("td");
@@ -1719,7 +1726,7 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
   async function refreshAccount(id) {
     try {
       const result = await apiSend("/api/accounts/" + encodeURIComponent(id) + "/refresh", "POST", {});
-      toast(result.ok ? "积分已更新：" + result.credits : (result.message || "积分探测失败"));
+      toast(result.ok ? "积分：" + result.credits + (result.message && result.message !== "ok" ? "（" + result.message + "）" : "") : (result.message || "积分查询失败"));
       await loadAccounts();
     } catch (err) {
       toast("探测失败：" + (err.message || err));
