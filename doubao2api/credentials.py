@@ -388,6 +388,9 @@ class CredentialStore:
                 fallback = self._cached or self._load_cache()
                 if fallback is not None:
                     log.warning("读取客户端登录态失败（%s），改用上次缓存的 cookie", exc)
+                    # 也算一次「已刷新」，否则每个请求都要卡在读文件的重试上
+                    self._cached = fallback
+                    self._cached_at = time.time()
                     return fallback
                 raise
             self._cached = creds
@@ -446,14 +449,14 @@ def load_or_create_device_identity(
 
 
 def load_or_create_api_key(state_file: Path, configured: str = "") -> str:
-    """下游鉴权密钥：优先用配置值，否则生成一次并持久化。"""
+    """下游鉴权密钥：优先用配置值，其次状态文件里已有的（允许自定义任意非空值）。"""
     configured = configured.strip()
     if configured:
         return configured
     state = _read_state(state_file)
     existing = state.get("api_key")
-    if isinstance(existing, str) and existing.startswith("sk-") and len(existing) > 16:
-        return existing
+    if isinstance(existing, str) and existing.strip():
+        return existing.strip()
     key = "sk-doubao-" + secrets.token_hex(16)
     state["api_key"] = key
     _write_state(state_file, state)
