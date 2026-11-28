@@ -306,13 +306,3 @@ doubao2api/
 
 - 仅供个人学习研究，请遵守豆包用户协议，不要用于商业用途或高并发滥用。
 - 登录态等价于账号权限：`DOUBAO_COOKIE`、`.env`、`.doubao2api-state.json` 都不要提交到仓库。
-
-## 致谢
-
-协议细节参考了以下开源项目的实测结论：
-
-- [hj01857655/doubao2api](https://github.com/hj01857655/doubao2api)
-- [yyydsz/doubao2api](https://github.com/yyydsz/doubao2api)
-- [Hu410/Doubao2api](https://github.com/Hu410/Doubao2api)
-
-面板视觉风格参考 [Nu0vo1212/NFrp-Panel](https://github.com/Nu0vo1212/NFrp-Panel)。
