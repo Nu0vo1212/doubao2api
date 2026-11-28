@@ -69,6 +69,7 @@ class AppState:
             static_cookie=settings.cookie,
             user_data_dir=settings.user_data_dir or None,
             refresh_seconds=settings.cookie_refresh_seconds,
+            cache_file=str(settings.state_file.parent / ".doubao2api-cookie-cache.json"),
         )
         self.device_id, self.web_id = load_or_create_device_identity(
             settings.state_file, settings.device_id, settings.web_id
@@ -191,6 +192,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     async def api_overview(request: Request) -> JSONResponse:
         """面板用的只读快照：登录态 + 服务配置 + 模型目录（不含明文 Cookie）。"""
         state: AppState = ctx(request)
+        pool = state.accounts.snapshot()
         try:
             creds = state.credentials.get()
             health: Dict[str, Any] = {
@@ -200,8 +202,18 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         except Exception as exc:  # noqa: BLE001
             health = {"status": "error", "credentials": {}, "error": str(exc)}
 
+        # 客户端登录态读不到但账号池还能用：网关实际是可用的，别显示成故障
+        if health["status"] != "ok" and pool["usable"]:
+            health["status"] = "ok"
+            health["credentials"] = {
+                **health.get("credentials", {}),
+                "ok": True,
+                "source": "account-pool",
+                "note": "本机客户端登录态读取失败（可能是豆包客户端正在写 Cookies），"
+                f"当前走账号池的 {pool['usable']} 个可用账号",
+            }
+
         uptime = int(time.time() - started_at)
-        pool = state.accounts.snapshot()
         device_id = state.device_id or ""
         masked_device = (
             f"{device_id[:4]}…{device_id[-4:]}" if len(device_id) > 12 else "***"
@@ -395,6 +407,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     @app.get("/healthz")
     async def healthz(request: Request) -> JSONResponse:
         state: AppState = ctx(request)
+        pool = state.accounts.snapshot()
         try:
             creds = state.credentials.get()
             payload = {"status": "ok" if creds.ok else "degraded", "credentials": creds.summary()}
@@ -402,6 +415,13 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         except Exception as exc:  # noqa: BLE001
             payload = {"status": "error", "error": str(exc)}
             code = 503
+        if payload["status"] != "ok" and pool["usable"]:
+            payload = {
+                "status": "ok",
+                "credentials": {"ok": True, "source": "account-pool", "usable": pool["usable"]},
+                "note": payload.get("error") or "本机登录态不可用，走账号池",
+            }
+            code = 200
         return JSONResponse(payload, status_code=code)
 
     # ── 模型列表 ────────────────────────────────────────────────────────

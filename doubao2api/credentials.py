@@ -193,17 +193,21 @@ def _read_cookie_db(user_data_dir: Path) -> Dict[str, Dict[str, str]]:
 # ── 公共 API ────────────────────────────────────────────────────────────────
 
 
-def _read_cookie_db_with_retry(user_data_dir: Path, attempts: int = 3) -> Dict[str, Dict[str, str]]:
-    """客户端偶尔会短暂独占 Cookies 文件，重试几次再报错。"""
+def _read_cookie_db_with_retry(user_data_dir: Path, attempts: int = 5) -> Dict[str, Dict[str, str]]:
+    """客户端偶尔会短暂独占/写一半 Cookies 文件，重试几次再报错。
+
+    除了文件占用（OSError，例如 Windows 的 ERROR_SHARING_VIOLATION），
+    客户端写入时还可能读到半截文件导致 sqlite deserialize 失败，这两类都重试。
+    """
     last: Optional[Exception] = None
     for index in range(attempts):
         try:
             return _read_cookie_db(user_data_dir)
-        except OSError as exc:
+        except (OSError, sqlite3.Error) as exc:
             last = exc
             log.debug("读取 Cookies 失败（第 %s 次）: %s", index + 1, exc)
             if index + 1 < attempts:
-                time.sleep(0.4 * (index + 1))
+                time.sleep(min(0.4 * (index + 1), 1.5))
     assert last is not None
     raise last
 
@@ -280,10 +284,12 @@ class CredentialStore:
         static_cookie: str = "",
         user_data_dir: Optional[str] = None,
         refresh_seconds: int = 300,
+        cache_file: Optional[str] = None,
     ) -> None:
         self._static_cookie = static_cookie.strip()
         self._user_data_dir = Path(user_data_dir) if user_data_dir else None
         self._refresh_seconds = max(10, refresh_seconds)
+        self._cache_file = Path(cache_file) if cache_file else None
         self._lock = threading.Lock()
         self._cached: Optional[Credentials] = None
         self._cached_at = 0.0
@@ -327,6 +333,46 @@ class CredentialStore:
         )
 
     # -- 公共 ---------------------------------------------------------------
+    def _load_cache(self) -> Optional[Credentials]:
+        """进程重启后仍能用上次读到的 cookie 顶着（客户端占用文件时有奇效）。"""
+        if not self._cache_file or not self._cache_file.exists():
+            return None
+        try:
+            data = json.loads(self._cache_file.read_text(encoding="utf-8"))
+            header = str(data.get("cookie_header") or "")
+            saved_at = float(data.get("saved_at") or 0)
+        except (OSError, ValueError, TypeError):
+            return None
+        if not header or time.time() - saved_at > 7 * 86400:
+            return None
+        return Credentials(
+            cookie_header=header,
+            source=f"cache:{self._cache_file.name}",
+            extracted_at=saved_at,
+            sessionid=str(data.get("sessionid") or ""),
+            missing=tuple(data.get("missing") or ()),
+        )
+
+    def _save_cache(self, creds: Credentials) -> None:
+        if not self._cache_file or not creds.ok or creds.source.startswith("cache:"):
+            return
+        try:
+            self._cache_file.write_text(
+                json.dumps(
+                    {
+                        "cookie_header": creds.cookie_header,
+                        "sessionid": creds.sessionid,
+                        "missing": list(creds.missing),
+                        "saved_at": creds.extracted_at,
+                        "source": creds.source,
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            log.debug("写入 cookie 缓存失败: %s", exc)
+
     def get(self, force: bool = False) -> Credentials:
         with self._lock:
             fresh = (
@@ -339,9 +385,10 @@ class CredentialStore:
             try:
                 creds = self._extract()
             except Exception as exc:  # noqa: BLE001
-                if self._cached is not None:
-                    log.warning("刷新 cookie 失败，继续使用缓存: %s", exc)
-                    return self._cached
+                fallback = self._cached or self._load_cache()
+                if fallback is not None:
+                    log.warning("读取客户端登录态失败（%s），改用上次缓存的 cookie", exc)
+                    return fallback
                 raise
             self._cached = creds
             self._cached_at = time.time()
@@ -349,6 +396,7 @@ class CredentialStore:
                 log.warning("cookie 缺少必需项: %s", ", ".join(creds.missing))
             else:
                 log.info("已获取登录态（%s）", creds.source)
+                self._save_cache(creds)
             return creds
 
     def invalidate(self) -> None:

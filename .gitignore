@@ -5,6 +5,7 @@ venv/
 .env
 .doubao2api-state.json
 .doubao2api-accounts.json
+.doubao2api-cookie-cache.json
 config.json
 *.log
 

@@ -1223,18 +1223,21 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
   const authHeaders = () => (runtimeKey ? { Authorization: "Bearer " + runtimeKey } : {});
   const maskedKey = () => (runtimeKey ? runtimeKey.slice(0, 11) + "…" + runtimeKey.slice(-4) : "未获取");
 
-  async function bootstrapKey() {
-    if (runtimeKey) return;
+  async function bootstrapKey(force) {
+    if (runtimeKey && !force) return runtimeKey;
     try {
       const res = await fetch("/api/panel-key");
-      if (!res.ok) return;
+      if (!res.ok) return null;
       const data = await res.json();
-      if (data.api_key) {
+      if (data.api_key && data.api_key !== runtimeKey) {
         runtimeKey = data.api_key;
         sessionStorage.setItem("doubao2api.key", runtimeKey);
+        return runtimeKey;
       }
+      return null;
     } catch {
       /* 非回环部署：由用户在设置里手填 */
+      return null;
     }
   }
 
@@ -1320,7 +1323,14 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
 
   // ── 数据 ────────────────────────────────────────────────────────────────
   async function api(path, init) {
-    const res = await fetch(path, Object.assign({ headers: authHeaders() }, init));
+    let res = await fetch(path, Object.assign({ headers: authHeaders() }, init));
+    // 密钥失效（比如换了实例/清了存储）：回环下重新自举一次再试
+    if (res.status === 401) {
+      const fresh = await bootstrapKey(true);
+      if (fresh) {
+        res = await fetch(path, Object.assign({ headers: authHeaders() }, init));
+      }
+    }
     if (!res.ok) {
       const text = await res.text();
       throw new Error("HTTP " + res.status + " " + text.slice(0, 200));
@@ -1386,8 +1396,9 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
       $("#statCred").textContent = ok ? "正常" : "异常";
       const pool = data.accounts || { total: 0, usable: 0 };
       const poolText = pool.total ? "账号池 " + pool.usable + "/" + pool.total : "未配置账号池";
-      $("#statCredFoot").textContent = poolText + " · " + (cred.source.startsWith("client:")
-        ? "客户端自动提取" : (cred.source === "env" ? "来自环境变量" : cred.source || "—"));
+      $("#statCredFoot").textContent = poolText + " · " + (cred.source === "account-pool"
+        ? "账号池接管" : (cred.source.startsWith("client:")
+        ? "客户端自动提取" : (cred.source === "env" ? "来自环境变量" : cred.source || "—")));
       $("#credCredits").textContent = pool.total
         ? Number(pool.known_credits || 0).toLocaleString() +
           (pool.unfilled ? "（" + pool.unfilled + " 个账号未填）" : "")
@@ -1403,9 +1414,9 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
       $("#credMissing").textContent = (cred.missing && cred.missing.length) ? cred.missing.join(", ") : "无";
       $("#credAge").textContent = (cred.age_seconds ?? "—") + " 秒前";
       $("#credHint").textContent = ok
-        ? "本机客户端的 Cookie 只在进程内存中使用；账号池里的 Cookie 存在本机 .doubao2api-accounts.json，面板不回传明文。"
+        ? (cred.note || "本机客户端的 Cookie 只在进程内存中使用；账号池里的 Cookie 存在本机 .doubao2api-accounts.json，面板不回传明文。")
         : "读取失败：" + (data.health.error || "登录态不完整") +
-          " —— 豆包客户端运行时会独占 Cookies 文件，关闭客户端后点「刷新状态」重试，或设置 DOUBAO_COOKIE。";
+          " —— 豆包客户端运行时会独占 Cookies 文件，稍等几秒点「刷新状态」重试；也可以在「账号」页导入账号后用账号池接管。";
 
       const base = location.origin;
       $("#ovSubtitle").textContent = base.replace(/^https?:\/\//, "") + " · OpenAI 兼容网关 · " + data.models.length + " 个模型";
