@@ -158,12 +158,14 @@ print(resp.choices[0].message.content)
   两者都会退出轮换；修好后在面板点「恢复」（或重新填积分）即可重新参与
 - 路由策略：`credits`（默认，积分优先）/ `round_robin`（轮询），面板右上角随时切换
 
-积分怎么来（豆包没有公开的积分接口，所以给了三条路）：
+积分怎么来：豆包没有公开文档，这里用的是积分面板背后的接口
+`POST /commerce/benefit_supply/credit/get_credit_num_optional_tasks`（取 `data.credit_info.total_credit_num`），
+带上设备面参数就能拿到真实余额：
 
-1. **手填**：面板里直接填，最省事也最准；
-2. **自动探测**：配置 `DOUBAO_CREDITS_ENDPOINT`（相对 `base_url` 或完整 URL）和 `DOUBAO_CREDITS_PATH`
-   （JSON 取值路径，如 `data.credit`），点「刷新积分」即可拉取；端点不可用时只返回提示，不影响调用；
-3. **不填**：退化成「最久未用优先」，靠失败标记把不能用的号摘掉。
+- 面板「账号」页每行点「刷新积分」查单个，或点「刷新全部积分」一次查完；打开账号页时也会自动补查（1 小时内缓存）
+- 概览页「登录态」卡片底部会显示账号池已知积分合计
+- 也可以手填积分（手填后 1 小时内不会被自动刷新覆盖）
+- 接口若变更，用 `DOUBAO_CREDITS_ENDPOINT` / `DOUBAO_CREDITS_PATH` 覆盖，不影响调用
 
 ## 模型清单
 
@@ -205,8 +207,8 @@ print(resp.choices[0].message.content)
 | `DOUBAO_COOKIE_REFRESH` | `300` | Cookie 缓存刷新间隔（秒） |
 | `DOUBAO_DEVICE_ID` / `DOUBAO_WEB_ID` | 自动生成 | 设备面参数，自动持久化到 `.doubao2api-state.json` |
 | `DOUBAO_ACCOUNT_STRATEGY` | `credits` | 多账号路由策略：`credits` 积分优先 / `round_robin` 轮询 |
-| `DOUBAO_CREDITS_ENDPOINT` | 空 | 积分查询端点（相对路径或完整 URL），留空则只能手填积分 |
-| `DOUBAO_CREDITS_PATH` | `data.credit` | 从积分响应里取值的 JSON 路径 |
+| `DOUBAO_CREDITS_ENDPOINT` | 空（内置） | 积分查询端点，留空就用豆包积分面板同款接口；可填相对路径或完整 URL |
+| `DOUBAO_CREDITS_PATH` | `data.credit_info.total_credit_num` | 从积分响应里取值的 JSON 路径 |
 | `DOUBAO_LOG_LEVEL` | `info` | 日志级别 |
 
 ### 鉴权（强制，不可关闭）

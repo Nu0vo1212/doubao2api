@@ -35,6 +35,8 @@ from .models import ModelSpec
 log = logging.getLogger("doubao2api.upstream")
 
 COMPLETION_PATH = "/chat/completion"
+# 积分余额：豆包积分面板同款接口（需带设备面 query，POST 空 need_tasks）
+CREDIT_PATH = "/commerce/benefit_supply/credit/get_credit_num_optional_tasks"
 
 # 风控错误码
 CODE_AUTH = 710012000
@@ -357,6 +359,70 @@ class UpstreamClient:
             "cookie": cookie_header,
             "priority": "u=1, i",
         }
+
+    # -- 积分查询 -----------------------------------------------------------
+    async def fetch_credits(self, session: Optional["UpstreamSession"] = None) -> int:
+        """查询账号积分余额。
+
+        用的是豆包积分面板背后的接口，必须带设备面 query，否则网关只回
+        ``710010702 系统错误``。端点/取值路径都可用配置覆盖。
+        """
+        if session is None:
+            creds = self.credentials.get()
+            if not creds.ok:
+                raise UpstreamError(
+                    "缺少登录态 cookie: " + ", ".join(creds.missing), kind="auth"
+                )
+            session = UpstreamSession(
+                cookie_header=creds.cookie_header,
+                device_id=self.device_id,
+                web_id=self.web_id,
+                label="本机客户端",
+            )
+
+        path = (self.settings.credits_endpoint or "").strip() or CREDIT_PATH
+        if not path.startswith("/"):
+            path = "/" + path
+        query = self._build_query(session.device_id, session.web_id)
+        url = f"{self.settings.base_url.rstrip('/')}{path}?{query}"
+        headers = self._build_headers(session.cookie_header)
+        headers["accept"] = "application/json, text/plain, */*"
+
+        try:
+            response = await self._get_client().post(
+                url, headers=headers, json={"need_tasks": False}
+            )
+        except httpx.HTTPError as exc:
+            raise UpstreamError(f"积分查询连接失败: {exc}", kind="transport") from exc
+
+        if response.status_code != 200:
+            raise UpstreamError(
+                f"积分接口 HTTP {response.status_code}: {response.text[:200]}",
+                kind="auth" if response.status_code in (401, 403) else "upstream",
+                code=response.status_code,
+            )
+        try:
+            payload = response.json()
+        except ValueError:
+            raise UpstreamError("积分接口返回的不是 JSON", kind="upstream")
+
+        if isinstance(payload, dict):
+            code = payload.get("code")
+            if code not in (None, 0):
+                raise UpstreamError(
+                    f"积分接口报错 {code}: {payload.get('msg') or payload.get('message')}",
+                    kind="upstream",
+                    code=code,
+                )
+        value = _dig(payload, self.settings.credits_path)
+        if value is None:
+            raise UpstreamError(
+                f"积分响应里没有 {self.settings.credits_path}", kind="upstream"
+            )
+        try:
+            return int(float(value))
+        except (TypeError, ValueError):
+            raise UpstreamError(f"积分不是数字: {value!r}", kind="upstream")
 
     # -- 主入口 -------------------------------------------------------------
     async def stream(
@@ -690,6 +756,24 @@ def _reasoning_from_blocks(blocks: Any) -> List[str]:
 
 def _compact_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _dig(payload: Any, path: str) -> Any:
+    """按 ``a.b.0.c`` 取值，数字段当数组下标。"""
+    current = payload
+    for part in [p for p in (path or "").split(".") if p]:
+        if isinstance(current, dict):
+            if part not in current:
+                return None
+            current = current[part]
+        elif isinstance(current, list):
+            try:
+                current = current[int(part)]
+            except (ValueError, IndexError):
+                return None
+        else:
+            return None
+    return current
 
 
 def _safe_int(value: Any) -> int:

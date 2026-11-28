@@ -874,6 +874,7 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
               <dt>sessionid</dt><dd class="mono" id="credSession">—</dd>
               <dt>缺失字段</dt><dd id="credMissing">—</dd>
               <dt>缓存年龄</dt><dd class="mono" id="credAge">—</dd>
+              <dt>账号积分</dt><dd id="credCredits">—</dd>
             </dl>
             <footer class="card-foot">
               <span class="aux" id="credHint">Cookie 只在本机进程内存中使用，面板不落盘、不回传明文。</span>
@@ -958,6 +959,9 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
               <div>
                 <h3 class="card-title">账号池</h3>
                 <p class="card-sub">积分高的先上；调用失败自动换下一个号</p>
+              </div>
+              <div class="card-actions">
+                <button class="mini-btn" id="accRefreshAll">刷新全部积分</button>
               </div>
             </header>
             <div class="table-wrap">
@@ -1384,6 +1388,10 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
       const poolText = pool.total ? "账号池 " + pool.usable + "/" + pool.total : "未配置账号池";
       $("#statCredFoot").textContent = poolText + " · " + (cred.source.startsWith("client:")
         ? "客户端自动提取" : (cred.source === "env" ? "来自环境变量" : cred.source || "—"));
+      $("#credCredits").textContent = pool.total
+        ? Number(pool.known_credits || 0).toLocaleString() +
+          (pool.unfilled ? "（" + pool.unfilled + " 个账号未填）" : "")
+        : "—";
       $("#statVersion").textContent = "v" + data.service.version;
       $("#statUptime").textContent = "已运行 " + data.service.uptime_human;
       setLoading(false);
@@ -1564,12 +1572,57 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
     $("#accNext").textContent = next ? "下一个：" + next.name : "账号池为空，用本机客户端";
     const order = (data.accounts || []).filter((a) => a.usable).map((a) => a.name);
     $("#accOrder").textContent = order.length ? order.join(" → ") : "—";
-    $("#accProbe").textContent = data.credits_probe
-      ? "已启用自动探测（DOUBAO_CREDITS_ENDPOINT）"
-      : "未配置端点，请手动填写积分";
+    $("#accProbe").textContent = "内置积分接口 · 打开本页自动刷新（1 小时内缓存）";
     $("#accHint").textContent =
       "失效（auth 错误）与积分耗尽的账号会被自动摘出轮换；修好后点「恢复」重新参与。";
     renderAccounts(data);
+    autoRefreshCredits(data);
+  }
+
+  // 只对「还没查过 / 超过 1 小时」的账号自动查积分，同一会话每个账号只试一次
+  const CREDITS_STALE = 3600;
+  const creditsTried = new Set();
+
+  async function autoRefreshCredits(data) {
+    const now = Date.now() / 1000;
+    const targets = (data.accounts || []).filter(
+      (a) =>
+        a.usable &&
+        !creditsTried.has(a.id) &&
+        (!a.credits_updated_at || now - a.credits_updated_at > CREDITS_STALE)
+    );
+    if (!targets.length) return;
+    targets.forEach((a) => creditsTried.add(a.id));
+    let changed = false;
+    for (const a of targets) {
+      try {
+        const result = await apiSend("/api/accounts/" + encodeURIComponent(a.id) + "/refresh", "POST", {});
+        if (result.ok) changed = true;
+      } catch {
+        /* 单个失败不影响其它账号 */
+      }
+    }
+    if (changed) await loadAccounts();
+  }
+
+  async function refreshAllCredits() {
+    const accounts = (state.accounts && state.accounts.accounts) || [];
+    if (!accounts.length) {
+      toast("还没有账号");
+      return;
+    }
+    let ok = 0;
+    for (const a of accounts) {
+      creditsTried.add(a.id);
+      try {
+        const result = await apiSend("/api/accounts/" + encodeURIComponent(a.id) + "/refresh", "POST", {});
+        if (result.ok) ok += 1;
+      } catch {
+        /* 忽略单个失败 */
+      }
+    }
+    toast("积分刷新完成：" + ok + "/" + accounts.length);
+    await loadAccounts();
   }
 
   function renderAccounts(data) {
@@ -1942,6 +1995,7 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
   $("#ovRefresh").addEventListener("click", () => { state.models = []; loadOverview(); });
   $("#modelsRefresh").addEventListener("click", () => { state.models = []; loadModels(); });
   $("#accRefresh").addEventListener("click", loadAccounts);
+  $("#accRefreshAll").addEventListener("click", refreshAllCredits);
   $("#accAdd").addEventListener("click", addAccount);
   $("#accImport").addEventListener("click", importClientAccount);
   $("#accStrategy").addEventListener("change", (e) => setStrategy(e.target.value));

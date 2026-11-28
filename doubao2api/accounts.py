@@ -7,10 +7,10 @@
   * ``credits``（默认）：积分高的先上；积分未知的排后面；同分时最久未用优先
   * ``round_robin``：只按最久未用排序，均摊请求
 
-积分来源：豆包没有公开的积分接口，所以
-  1) 面板/接口可手填 ``credits``；
-  2) 配置 ``DOUBAO_CREDITS_ENDPOINT`` + ``DOUBAO_CREDITS_PATH`` 后可自动探测；
-  3) 两者都没有时，按「最久未用」退化排序，并靠失败标记把失效/耗尽账号摘掉。
+积分来源：豆包没有公开文档，这里用的是积分面板背后的接口
+``/commerce/benefit_supply/credit/get_credit_num_optional_tasks``
+（见 ``upstream.fetch_credits``），所以面板里点「刷新积分」就能拿到真实余额；
+也可以手动填写，二者等价，都是给路由排序用的。
 """
 
 from __future__ import annotations
@@ -24,9 +24,6 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-import httpx
-
-from .config import Settings
 from .credentials import build_cookie_header, parse_cookie_string
 
 log = logging.getLogger("doubao2api.accounts")
@@ -283,6 +280,7 @@ class AccountStore:
             "total": len(items),
             "usable": len(usable),
             "known_credits": sum(known),
+            "unfilled": sum(1 for item in usable if item["credits"] is None),
             "next_id": self.candidates()[0].id if self.candidates() else None,
             "accounts": items,
         }
@@ -322,106 +320,3 @@ def _from_dict(raw: Dict[str, Any]) -> Account:
         last_error=_text("last_error"),
         created_at=_number("created_at"),
     )
-
-
-# ── 积分探测 ────────────────────────────────────────────────────────────────
-
-
-def _dig(payload: Any, path: str) -> Any:
-    """按 ``a.b.0.c`` 形式取值，数字段当数组下标。"""
-    current = payload
-    for part in [p for p in (path or "").split(".") if p]:
-        if isinstance(current, dict):
-            if part not in current:
-                return None
-            current = current[part]
-        elif isinstance(current, list):
-            try:
-                current = current[int(part)]
-            except (ValueError, IndexError):
-                return None
-        else:
-            return None
-    return current
-
-
-async def probe_credits(settings: Settings, account: Account) -> Dict[str, Any]:
-    """探测账号积分。端点未配置时优雅降级，只回supported=False。"""
-    current = account.credits
-    endpoint = (settings.credits_endpoint or "").strip()
-    if not endpoint:
-        return {
-            "supported": False,
-            "ok": False,
-            "credits": current,
-            "message": "未配置积分查询端点（DOUBAO_CREDITS_ENDPOINT），请手动填写积分",
-        }
-
-    header, missing = account.header()
-    if missing:
-        return {
-            "supported": True,
-            "ok": False,
-            "credits": current,
-            "message": "cookie 缺少必需项: " + ", ".join(missing),
-        }
-
-    base = settings.base_url.rstrip("/")
-    url = endpoint if endpoint.startswith("http") else base + endpoint
-    headers = {
-        "cookie": header,
-        "accept": "application/json, text/plain, */*",
-        "accept-language": "zh-CN,zh;q=0.9",
-        "origin": base,
-        "referer": base + "/",
-        "user-agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            f"(KHTML, like Gecko) Chrome/{settings.chromium_version} Safari/537.36"
-        ),
-    }
-    try:
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
-            resp = await client.get(url, headers=headers)
-    except httpx.HTTPError as exc:
-        return {
-            "supported": True,
-            "ok": False,
-            "credits": current,
-            "message": f"请求失败: {exc}",
-        }
-
-    if resp.status_code != 200:
-        return {
-            "supported": True,
-            "ok": False,
-            "credits": current,
-            "message": f"HTTP {resp.status_code}: {resp.text[:200]}",
-        }
-    try:
-        payload = resp.json()
-    except ValueError:
-        return {
-            "supported": True,
-            "ok": False,
-            "credits": current,
-            "message": "响应不是 JSON: " + resp.text[:200],
-        }
-
-    value = _dig(payload, settings.credits_path)
-    if value is None:
-        return {
-            "supported": True,
-            "ok": False,
-            "credits": current,
-            "message": f"响应里找不到 {settings.credits_path}",
-        }
-    try:
-        credits = int(float(value))
-    except (TypeError, ValueError):
-        return {
-            "supported": True,
-            "ok": False,
-            "credits": current,
-            "message": f"{settings.credits_path} 不是数字: {value!r}",
-        }
-    return {"supported": True, "ok": True, "credits": credits, "message": "ok"}

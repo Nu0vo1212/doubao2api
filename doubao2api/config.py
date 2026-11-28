@@ -112,13 +112,15 @@ class Settings:
     account_strategy: str = field(
         default_factory=lambda: _env_str("DOUBAO_ACCOUNT_STRATEGY", "credits")
     )
-    # 积分查询端点（相对 base_url 或完整 URL）；留空则只能手填积分
+    # 积分查询端点（留空 = 豆包积分面板内置接口）；可填相对路径或完整 URL
     credits_endpoint: str = field(
         default_factory=lambda: _env_str("DOUBAO_CREDITS_ENDPOINT", "")
     )
-    # 从积分响应里取值的路径，如 data.credit / data.0.amount
+    # 从积分响应里取值的路径
     credits_path: str = field(
-        default_factory=lambda: _env_str("DOUBAO_CREDITS_PATH", "data.credit")
+        default_factory=lambda: _env_str(
+            "DOUBAO_CREDITS_PATH", "data.credit_info.total_credit_num"
+        )
     )
 
     # ── 模型 ────────────────────────────────────────────────────────────────

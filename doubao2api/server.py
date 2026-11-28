@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__
-from .accounts import STRATEGIES, AccountStore, probe_credits
+from .accounts import STRATEGIES, AccountStore
 from .config import Settings, get_settings
 from .credentials import (
     CredentialStore,
@@ -219,6 +219,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 "total": pool["total"],
                 "usable": pool["usable"],
                 "strategy": pool["strategy"],
+                "known_credits": pool["known_credits"],
+                "unfilled": pool["unfilled"],
             },
             "server": {
                 "host": settings.host,
@@ -231,7 +233,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 "cookie_refresh_seconds": settings.cookie_refresh_seconds,
                 "device_id_masked": masked_device,
                 "account_strategy": pool["strategy"],
-                "credits_probe": bool((settings.credits_endpoint or "").strip()),
+                "credits_probe": True,
             },
             "models": [model_object(spec) for spec in list_models()],
         }
@@ -242,7 +244,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     async def api_accounts(request: Request) -> JSONResponse:
         """账号列表 + 路由策略 + 下一个会被选中的账号。"""
         payload = ctx(request).accounts.snapshot()
-        payload["credits_probe"] = bool((settings.credits_endpoint or "").strip())
+        payload["credits_probe"] = True
         return JSONResponse(payload)
 
     @app.post("/api/accounts", dependencies=[Depends(require_auth)])
@@ -328,14 +330,44 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @app.post("/api/accounts/{account_id}/refresh", dependencies=[Depends(require_auth)])
     async def api_accounts_refresh(account_id: str, request: Request) -> JSONResponse:
+        """查一次该账号的真实积分余额（豆包积分面板同款接口）。"""
         state: AppState = ctx(request)
         account = state.accounts.get(account_id)
         if account is None:
             raise HTTPException(status_code=404, detail="账号不存在")
-        result = await probe_credits(settings, account)
-        if result.get("ok") and result.get("credits") is not None:
-            account = state.accounts.set_credits(account_id, result["credits"]) or account
-        return JSONResponse({**result, "account": account.summary()})
+        header, missing = account.header()
+        if missing:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "credits": account.credits,
+                    "message": "cookie 缺少必需项: " + ", ".join(missing),
+                    "account": account.summary(),
+                }
+            )
+        session = UpstreamSession(
+            cookie_header=header,
+            device_id=account.device_id or state.device_id,
+            web_id=account.web_id or state.web_id,
+            label=account.name,
+            account_id=account.id,
+        )
+        try:
+            credits = await state.upstream.fetch_credits(session)
+        except UpstreamError as exc:
+            if exc.kind == "auth":
+                state.accounts.mark_failure(account.id, exc)
+            refreshed = state.accounts.get(account_id) or account
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "credits": refreshed.credits,
+                    "message": exc.message,
+                    "account": refreshed.summary(),
+                }
+            )
+        updated = state.accounts.set_credits(account_id, credits) or account
+        return JSONResponse({"ok": True, "credits": credits, "message": "ok", "account": updated.summary()})
 
     @app.delete("/api/accounts/{account_id}", dependencies=[Depends(require_auth)])
     async def api_accounts_remove(account_id: str, request: Request) -> JSONResponse:
