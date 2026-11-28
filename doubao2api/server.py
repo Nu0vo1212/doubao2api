@@ -5,12 +5,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import platform
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, AsyncIterator, Dict, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__
@@ -33,6 +36,8 @@ from .openai_api import (
 from .upstream import RequestOptions, StreamEvent, UpstreamClient, UpstreamError
 
 log = logging.getLogger("doubao2api.server")
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 SSE_HEADERS = {
     "Cache-Control": "no-cache",
@@ -91,6 +96,10 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         description="把本机豆包客户端登录态封装成 OpenAI 兼容接口",
         lifespan=lifespan,
     )
+    started_at = time.time()
+
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     # ── 鉴权 ────────────────────────────────────────────────────────────
     async def require_auth(authorization: Optional[str] = Header(default=None)) -> None:
@@ -113,21 +122,68 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     def ctx(request: Request) -> AppState:
         return request.app.state.ctx
 
-    # ── 基础信息 ────────────────────────────────────────────────────────
-    @app.get("/")
-    async def index(request: Request) -> Dict[str, Any]:
-        state: AppState = ctx(request)
+    # ── 面板与基础信息 ──────────────────────────────────────────────────
+    @app.get("/", include_in_schema=False)
+    async def index_page() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/info")
+    async def info(request: Request) -> Dict[str, Any]:
         return {
             "service": "doubao2api",
             "version": __version__,
             "endpoints": [
+                "GET /",
                 "GET /v1/models",
                 "POST /v1/chat/completions",
                 "GET /healthz",
+                "GET /api/overview",
             ],
             "models": len(list_models()),
             "auth_required": bool(settings.api_key),
         }
+
+    @app.get("/api/overview", dependencies=[Depends(require_auth)])
+    async def api_overview(request: Request) -> JSONResponse:
+        """面板用的只读快照：登录态 + 服务配置 + 模型目录（不含明文 Cookie）。"""
+        state: AppState = ctx(request)
+        try:
+            creds = state.credentials.get()
+            health: Dict[str, Any] = {
+                "status": "ok" if creds.ok else "degraded",
+                "credentials": creds.summary(),
+            }
+        except Exception as exc:  # noqa: BLE001
+            health = {"status": "error", "credentials": {}, "error": str(exc)}
+
+        uptime = int(time.time() - started_at)
+        device_id = state.device_id or ""
+        masked_device = (
+            f"{device_id[:4]}…{device_id[-4:]}" if len(device_id) > 12 else "***"
+        )
+        payload = {
+            "service": {
+                "name": "doubao2api",
+                "version": __version__,
+                "python": platform.python_version(),
+                "uptime_seconds": uptime,
+                "uptime_human": _human_duration(uptime),
+            },
+            "health": health,
+            "server": {
+                "host": settings.host,
+                "port": settings.port,
+                "auth_required": bool(settings.api_key),
+                "default_model": settings.default_model,
+                "max_concurrency": settings.max_concurrency,
+                "max_retries": settings.max_retries,
+                "timeout": settings.timeout,
+                "cookie_refresh_seconds": settings.cookie_refresh_seconds,
+                "device_id_masked": masked_device,
+            },
+            "models": [model_object(spec) for spec in list_models()],
+        }
+        return JSONResponse(payload)
 
     @app.get("/healthz")
     async def healthz(request: Request) -> JSONResponse:
@@ -277,6 +333,19 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
 
 # ── 内部实现 ────────────────────────────────────────────────────────────────
+
+
+def _human_duration(seconds: int) -> str:
+    if seconds < 60:
+        return f"{seconds} 秒"
+    minutes, sec = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes} 分 {sec} 秒"
+    hours, minutes = divmod(minutes, 60)
+    if hours < 24:
+        return f"{hours} 小时 {minutes} 分"
+    days, hours = divmod(hours, 24)
+    return f"{days} 天 {hours} 小时"
 
 
 def _sse(payload: Dict[str, Any]) -> bytes:

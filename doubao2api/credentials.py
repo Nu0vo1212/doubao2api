@@ -192,6 +192,21 @@ def _read_cookie_db(user_data_dir: Path) -> Dict[str, Dict[str, str]]:
 # ── 公共 API ────────────────────────────────────────────────────────────────
 
 
+def _read_cookie_db_with_retry(user_data_dir: Path, attempts: int = 3) -> Dict[str, Dict[str, str]]:
+    """客户端偶尔会短暂独占 Cookies 文件，重试几次再报错。"""
+    last: Optional[Exception] = None
+    for index in range(attempts):
+        try:
+            return _read_cookie_db(user_data_dir)
+        except OSError as exc:
+            last = exc
+            log.debug("读取 Cookies 失败（第 %s 次）: %s", index + 1, exc)
+            if index + 1 < attempts:
+                time.sleep(0.4 * (index + 1))
+    assert last is not None
+    raise last
+
+
 def default_user_data_dir() -> Optional[Path]:
     """自动探测豆包客户端 User Data 目录。"""
     candidates = []
@@ -297,7 +312,7 @@ class CredentialStore:
             )
 
         user_data_dir = self._resolve_user_data_dir()
-        cookies = _read_cookie_db(user_data_dir)
+        cookies = _read_cookie_db_with_retry(user_data_dir)
         merged: Dict[str, str] = {}
         for host in COOKIE_HOSTS:
             merged.update(cookies.get(host, {}))

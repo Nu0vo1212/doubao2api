@@ -3,7 +3,15 @@ import httpx
 
 BASE = "http://127.0.0.1:9876"
 
-print("== /v1/models ==")
+print("== 控制面板 ==")
+r = httpx.get(f"{BASE}/", timeout=30)
+print("HTTP", r.status_code, "html", "doubao2api" in r.text, len(r.text), "bytes")
+r = httpx.get(f"{BASE}/api/overview", timeout=30)
+d = r.json()
+print("HTTP", r.status_code, "models:", len(d["models"]), "health:", d["health"]["status"])
+print("logo:", httpx.get(f"{BASE}/static/logo.png", timeout=30).status_code)
+
+print("\n== /v1/models ==")
 r = httpx.get(f"{BASE}/v1/models", timeout=30)
 print("HTTP", r.status_code)
 data = r.json()

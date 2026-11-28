@@ -1,44 +1,48 @@
-# doubao2api
+<div align="center">
+  <img src="doubao2api/static/logo.png" alt="doubao2api" width="120">
+  <h1>doubao2api</h1>
+  <p><b>把本机已登录的<em>豆包桌面客户端</em>封装成 OpenAI 兼容 API</b></p>
+</div>
 
-把 **本机已登录的豆包（Doubao）桌面客户端** 封装成 **OpenAI 兼容 API**。
-
-不需要逆向签名、不需要抓包：直接读取客户端本地保存的登录 Cookie，
-调用客户端使用的 `/chat/completion` 接口，再把 SSE 转成 OpenAI 协议。
-
-```
-OpenAI SDK / Cherry Studio / DSH / LobeChat …
-            │  POST /v1/chat/completions
-            ▼
-       doubao2api  ──  读取本机豆包客户端 Cookie
-            │  POST www.doubao.com/chat/completion
-            ▼
-        豆包（对话模式 / 工作模式，12 个模型可切）
-```
+<p align="center">
+  <img src="https://img.shields.io/badge/version-1.0.0-blue" alt="Version">
+  <img src="https://img.shields.io/badge/protocol-OpenAI%20compatible-orange" alt="Protocol">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Python%203.10%2B-lightgrey" alt="Platform">
+  <img src="https://img.shields.io/badge/panel-acrylic%20UI-ff8fab" alt="Panel">
+</p>
 
 ---
 
-## 特性
+doubao2api 把**已经登录的豆包（Doubao）Windows 客户端**变成一个本地 OpenAI 网关。
+它不逆向签名、不抓包、不注入进程：直接读取客户端自己保存的登录 Cookie，
+调用客户端使用的 `/chat/completion` 接口，再把 SSE 事件流翻译成 OpenAI 协议。
 
-- ✅ `/v1/models`、`/v1/chat/completions`（流式 + 非流式）、`/v1/completions`
-- ✅ **自动读取并解密** 豆包客户端 Cookie（Chromium AES-GCM + Windows DPAPI）
-- ✅ 12 个模型：豆包快速/专家、豆包 2.1、DeepSeek V4、Kimi K3、GLM 5.3 …
-- ✅ 思考过程映射为 `reasoning_content`
-- ✅ 上游频控（`710022002`）自动重试，鉴权失败（`710012000`）明确报 401
-- ✅ 单文件依赖，纯 Python，无 Go/Node 工具链
+```
+OpenAI SDK / Cherry Studio / LobeChat / Dify …
+                │  POST /v1/chat/completions
+                ▼
+        doubao2api  ──  读取并解密本机客户端 Cookie
+                │  POST www.doubao.com/chat/completion
+                ▼
+        豆包（对话模式 快速/专家，工作模式 12 个模型）
+```
 
----
+单进程、纯 Python，**不需要 Go / Node 工具链，不需要浏览器自动化**。
+一个账号一个进程，默认串行调用；上游频控自动退避，登录态失效明确返回 401。
+
+> **控制面板**：启动后打开 <http://127.0.0.1:9876/> —— 内置亚克力风格的网页面板，
+> 可查看登录态、模型目录、一键复制接入代码，并直接在浏览器里做流式对话测试。
+> 面板是单页应用，静态资源只有 `index.html` 和一个 logo，无构建步骤。
 
 ## 快速开始
 
-### 1. 环境要求
+### 环境要求
 
-- Windows（Cookie 解密依赖 DPAPI）
+- Windows（Cookie 解密依赖 DPAPI，仅当前 Windows 用户可用）
 - Python 3.10+
-- 已安装并 **登录** 豆包桌面客户端（可以先关掉，也可以保持运行）
+- 已安装并**登录**过豆包桌面客户端
 
-### 2. 启动
-
-双击 `start.bat`，或：
+### 安装与启动
 
 ```powershell
 python -m venv .venv
@@ -46,17 +50,25 @@ python -m venv .venv
 .venv\Scripts\python run.py
 ```
 
-默认监听 `http://127.0.0.1:9876`。
+也可以直接双击 `start.bat`（会自动建 venv、装依赖、起服务）。
 
-### 3. 自检
+默认监听 `http://127.0.0.1:9876`：
+
+| 入口 | 说明 |
+|---|---|
+| <http://127.0.0.1:9876/> | 控制面板 |
+| <http://127.0.0.1:9876/v1> | OpenAI 兼容 Base URL |
+| <http://127.0.0.1:9876/healthz> | 健康检查（含登录态摘要） |
+
+### 自检
 
 ```powershell
-python run.py cookie     # 看登录态是否读到
-python run.py models     # 看模型清单
-python run.py check      # 逐个模型实测（会真实发请求）
+python run.py cookie     # 登录态是否读到（脱敏输出）
+python run.py models     # 打印模型清单
+python run.py check      # 逐个模型真实请求一遍
 ```
 
-`check` 全绿说明一切就绪：
+`check` 全绿说明整条链路通了：
 
 ```
 ✅ doubao-fast              可以
@@ -65,32 +77,17 @@ python run.py check      # 逐个模型实测（会真实发请求）
 通过 12/12
 ```
 
-### 4. 端到端测试
-
-```powershell
-python run.py                    # 另开一个窗口把服务跑起来
-python tests\smoke_http.py       # 裸 HTTP：模型列表 / 非流式 / 流式
-python tests\smoke_extra.py      # 多轮 / 回退 / 空 messages / reasoning / 旧版 completions
-python tests\sdk_smoke.py        # 官方 openai SDK（需 pip install openai）
-```
-
-### 5. 调用
-
-```bash
-curl http://127.0.0.1:9876/v1/models
-```
+### 调用
 
 ```bash
 curl http://127.0.0.1:9876/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
     "model": "deepseek-v4-flash",
-    "messages": [{"role":"user","content":"你好"}],
+    "messages": [{"role": "user", "content": "你好"}],
     "stream": true
   }'
 ```
-
-OpenAI SDK：
 
 ```python
 from openai import OpenAI
@@ -103,7 +100,47 @@ resp = client.chat.completions.create(
 print(resp.choices[0].message.content)
 ```
 
----
+## 控制面板
+
+面板与网关同源，不需要额外端口，也不需要单独部署。
+
+| 页面 | 内容 |
+|---|---|
+| **概览** | 登录态（来源 / sessionid 脱敏 / 缺失字段 / 缓存年龄）、模型数、上游并发、版本与运行时长、快速接入片段、模型速览 |
+| **对话** | 选模型、思考强度（low / medium / high）、流式开关，实时显示 `reasoning_content` 折叠块、耗时、首字延迟、token 估算与会话 ID，可中途停止 |
+| **模型** | `/v1/models` 全量表格（模式、`model_item_key`、上下文窗口），一键复制 ID 或跳到对话 |
+| **接入** | Base URL、端点清单、curl / Python SDK / 第三方客户端配置说明，均可一键复制 |
+| **设置** | 面板侧 API Key（仅存 localStorage）、主题（浅色 / 深色 / 跟随系统）、服务端只读配置 |
+
+面板使用的只读接口是 `GET /api/overview`（登录态摘要 + 服务配置 + 模型目录，**不含明文 Cookie**），
+服务端启用 `DOUBAO_API_KEY` 后该接口同样需要 Bearer 鉴权。
+
+动效遵循「少而准」：页面切换 8px 上浮淡入、卡片子元素 30–150ms 错峰出现、数字滚动、
+流式输出尾部闪烁光标、状态点脉冲、主题切换只过渡颜色；系统开启「减少动效」时全部降级为静态。
+
+## 特性
+
+### 协议与模型
+
+| 能力 | 说明 |
+|---|---|
+| OpenAI 子集 | `/v1/models`、`/v1/chat/completions`（流式 + 非流式）、`/v1/completions` |
+| 模型目录 | 12 个：对话模式 快速/专家，工作模式 豆包 2.1 / DeepSeek V4 / Kimi K3 / GLM 5.3 |
+| 别名回退 | `gpt-4o`、`deepseek`、`kimi`、`glm` 等常见叫法自动映射，未知模型回退默认模型 |
+| 多轮对话 | 自动把 `messages` 压成一段 prompt；也可传 `x-doubao-conversation-id` 复用服务端会话 |
+| 思考过程 | 豆包 thinking_block 映射为 `reasoning_content`（仅标题级文案，见「已知限制」） |
+| usage | 上游不返回用量，按字符粗略估算，保证 SDK 侧字段不为空 |
+
+### 凭证与稳定性
+
+| 能力 | 说明 |
+|---|---|
+| 自动提取 | 读 `Local State` 的 `os_crypt.encrypted_key` → DPAPI → AES-256-GCM 解 `Cookies` |
+| 不落临时文件 | 以共享读打开 SQLite 原始字节，用 `Connection.deserialize` 在内存查询 |
+| 缓存与降级 | Cookie 缓存 300 秒（可配）；刷新失败时继续使用上一次成功的登录态 |
+| 手动兜底 | 设 `DOUBAO_COOKIE` 可直接跳过客户端提取 |
+| 频控重试 | `710022002` 自动指数退避重试；`710012000` 直接 401；风控滑块 `710022004` 不重试 |
+| 并发控制 | 默认串行（豆包对并发敏感），可调 `DOUBAO_MAX_CONCURRENCY` |
 
 ## 模型清单
 
@@ -124,12 +161,8 @@ print(resp.choices[0].message.content)
 
 别名：`doubao` / `deepseek` → `deepseek-v4-flash`，`fast` → `doubao-fast`，
 `expert` → `doubao-expert`，`kimi` → `kimi-k3.1-pro`，`glm` → `glm-5.3`，
-`gpt-4o` → `deepseek-v4-flash`。未知模型名回退到 `DOUBAO_DEFAULT_MODEL`。
-
-> 模型清单来自豆包客户端「工作」档位的实测结果。豆包调整模型后，
-> 修改 `doubao2api/models.py` 里的 `CATALOG` 即可。
-
----
+`gpt-4o` → `deepseek-v4-flash`。也可以直接传 `model_item_key`。
+豆包调整模型后，改 `doubao2api/models.py` 的 `CATALOG` 即可。
 
 ## 配置
 
@@ -138,40 +171,41 @@ print(resp.choices[0].message.content)
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `DOUBAO_HOST` | `127.0.0.1` | 监听地址 |
-| `DOUBAO_PORT` | `9876` | 监听端口 |
-| `DOUBAO_API_KEY` | 空 | 非空时要求 `Authorization: Bearer <key>` |
+| `DOUBAO_PORT` | `9876` | 监听端口（面板同端口） |
+| `DOUBAO_API_KEY` | 空 | 非空时下游必须带 `Authorization: Bearer <key>` |
 | `DOUBAO_COOKIE` | 空 | 手动指定 cookie，填了就跳过客户端提取 |
 | `DOUBAO_USER_DATA_DIR` | 自动探测 | 豆包客户端 User Data 目录 |
 | `DOUBAO_DEFAULT_MODEL` | `deepseek-v4-flash` | 未指定 / 未知模型时的兜底 |
-| `DOUBAO_MAX_CONCURRENCY` | `1` | 上游并发数（豆包对并发敏感，建议 1） |
+| `DOUBAO_MAX_CONCURRENCY` | `1` | 上游并发数，建议保持 1 |
 | `DOUBAO_MAX_RETRIES` | `2` | 频控错误重试次数 |
 | `DOUBAO_TIMEOUT` | `300` | 上游超时（秒） |
 | `DOUBAO_COOKIE_REFRESH` | `300` | Cookie 缓存刷新间隔（秒） |
-| `DOUBAO_DEVICE_ID` / `DOUBAO_WEB_ID` | 自动生成 | 设备面参数，自动持久化 |
+| `DOUBAO_DEVICE_ID` / `DOUBAO_WEB_ID` | 自动生成 | 设备面参数，自动持久化到 `.doubao2api-state.json` |
+| `DOUBAO_LOG_LEVEL` | `info` | 日志级别 |
 
 ### 登录态从哪来
 
-1. 读取 `%LOCALAPPDATA%\Doubao\User Data\Local State` 里的 `os_crypt.encrypted_key`
+1. 读 `<User Data>/Local State` 里的 `os_crypt.encrypted_key`
 2. 用 Windows DPAPI（当前用户）解出 AES-256-GCM 主密钥
-3. 以共享读方式打开 `Default\Network\Cookies`，在内存里用 SQLite 查询
+3. 以共享读方式打开 `Default/Network/Cookies`，在内存里用 SQLite 查询
 4. 解密 `sessionid` / `sid_tt` / `ttwid` 等 cookie，拼成上游请求头
-
-客户端运行时也能读取（用 `FILE_SHARE_READ|WRITE|DELETE` 打开，不落临时文件）。
 
 ### 如果自动提取失败
 
 1. 确认豆包客户端已登录（打开客户端能看到头像）
-2. 手动导出 cookie 填到 `DOUBAO_COOKIE`，至少包含：
+2. **豆包客户端运行时会独占 `Cookies` 文件**：此时自动提取会失败并给出提示。
+   关掉客户端后点面板「刷新状态」或重启服务即可；服务已缓存的登录态不受影响。
+3. 仍然不行就手动导出 cookie 填到 `DOUBAO_COOKIE`，至少包含：
    `sessionid; sessionid_ss; sid_tt; sid_guard; uid_tt; uid_tt_ss; ttwid; passport_csrf_token`
-
----
 
 ## 端点
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/` | 服务信息 |
+| GET | `/` | 控制面板（HTML） |
+| GET | `/info` | 服务信息（JSON） |
 | GET | `/healthz` | 健康检查（含登录态摘要） |
+| GET | `/api/overview` | 面板只读快照（鉴权同 `/v1`） |
 | GET | `/v1/models` | 模型列表 |
 | GET | `/v1/models/{id}` | 单个模型 |
 | POST | `/v1/chat/completions` | 对话补全（`stream` 支持） |
@@ -181,7 +215,6 @@ print(resp.choices[0].message.content)
 
 豆包 `/chat/completion` 只接受单条文本，所以网关默认把 `messages`
 压成一段（`系统：… / 用户：… / 助手：… / 用户：<最后一问>`）。
-
 想复用豆包侧会话（保留服务端上下文）可以传会话 id：
 
 ```http
@@ -189,54 +222,70 @@ POST /v1/chat/completions
 x-doubao-conversation-id: 38456991439983362
 ```
 
-响应头也会返回 `x-doubao-conversation-id`。
-
----
+响应头与响应体里都会带回 `x-doubao-conversation-id` / `doubao_conversation_id`。
 
 ## 错误映射
 
 | 上游 | 下游 HTTP | 说明 |
 |---|---|---|
 | `710012000` / `user invalid` | 401 | 登录态失效，重新登录客户端 |
-| `710022004` | 503 | 触发风控/滑块验证，不重试 |
+| `710022004` | 503 | 触发风控 / 滑块验证，不重试 |
 | `710022002` | 429 | 频控，自动退避重试 |
 | 其它上游错误 | 502 | 原样透传错误信息 |
-| 连接失败 | 502 | 网络/代理问题 |
+| 连接失败 | 502 | 网络 / 代理问题 |
 
----
+## 测试
+
+服务跑起来后，三个脚本覆盖不同层次：
+
+```powershell
+python tests\smoke_http.py    # 裸 HTTP：模型列表 / 非流式 / 流式
+python tests\smoke_extra.py   # 多轮 / 未知模型回退 / 空 messages / reasoning / 旧版 completions
+python tests\sdk_smoke.py     # 官方 openai SDK（需 pip install openai）
+```
+
+`sdk_smoke.py` 覆盖：`models.list()`、非流式、流式 + `stream_options.include_usage`、
+流式 `reasoning_content`、多轮对话、别名与未知模型回退，全部通过时退出码为 0。
 
 ## 项目结构
 
 ```
 doubao2api/
-├── run.py                  命令行入口（serve / check / models / cookie）
-├── start.bat               Windows 一键启动
+├── run.py                    命令行入口（serve / check / models / cookie）
+├── start.bat                 Windows 一键启动
 ├── requirements.txt
 ├── .env.example
 ├── tests/
-│   ├── smoke_http.py       裸 HTTP 冒烟
-│   ├── smoke_extra.py      边界与 reasoning
-│   └── sdk_smoke.py        官方 openai SDK 端到端
+│   ├── smoke_http.py         裸 HTTP 冒烟
+│   ├── smoke_extra.py        边界与 reasoning
+│   └── sdk_smoke.py          官方 openai SDK 端到端
 └── doubao2api/
-    ├── config.py           配置
-    ├── credentials.py      客户端 Cookie 提取与解密
-    ├── models.py           模型目录
-    ├── upstream.py         /chat/completion 客户端 + SSE 解析
-    ├── openai_api.py       OpenAI 协议翻译
-    └── server.py           FastAPI 应用
+    ├── config.py             配置（环境变量 / .env / config.json）
+    ├── credentials.py        客户端 Cookie 提取与解密
+    ├── models.py             模型目录与档位映射
+    ├── upstream.py           /chat/completion 客户端 + SSE 解析
+    ├── openai_api.py         OpenAI 协议翻译
+    ├── server.py             FastAPI 应用（面板 + API）
+    └── static/
+        ├── index.html        控制面板（单文件，无构建）
+        └── logo.png          面板与 README 图标
 ```
 
----
+## 已知限制
+
+- **`reasoning_content` 只有标题级文案**（如「正在思考求解鸡兔同笼问题」），
+  豆包不下发完整思维链；只有部分工作档位模型会出，`reasoning_effort: high` 更容易触发，
+  GLM 系列实测不下发 thinking_block。
+- **`usage` 是估算值**：CJK 每字 1 token，其余每 4 字符 1 token，不能当计费依据。
+- **豆包客户端运行时会独占 Cookies 文件**，冷启动（服务先起、客户端已运行）会提取失败；
+  关闭客户端后重启服务即可，之后靠缓存维持。
+- 图片输入只做占位（`[图片]`），豆包多模态上传协议未实现。
+- 豆包随时可能调整协议；接口失效时先跑 `python run.py check` 定位。
 
 ## 注意事项
 
 - 仅供个人学习研究，请遵守豆包用户协议，不要用于商业用途或高并发滥用。
-- 豆包可能随时调整协议；接口失效时先跑 `python run.py check` 定位。
-- 默认并发为 1，串行调用最稳；调大后更容易触发频控。
-- 豆包不返回 token 用量，`usage` 字段是按字符粗略估算的。
-- `reasoning_content` 只有**标题级文案**（如「正在思考求解鸡兔同笼问题」），
-  豆包不下发完整思维链；且只有「工作」档位带深度思考的模型才会出，
-  用 `reasoning_effort: high` 更容易触发。
+- 登录态等价于账号权限：`DOUBAO_COOKIE`、`.env`、`.doubao2api-state.json` 都不要提交到仓库。
 
 ## 致谢
 
@@ -245,3 +294,5 @@ doubao2api/
 - [hj01857655/doubao2api](https://github.com/hj01857655/doubao2api)
 - [yyydsz/doubao2api](https://github.com/yyydsz/doubao2api)
 - [Hu410/Doubao2api](https://github.com/Hu410/Doubao2api)
+
+面板视觉风格参考 [Nu0vo1212/NFrp-Panel](https://github.com/Nu0vo1212/NFrp-Panel)。
