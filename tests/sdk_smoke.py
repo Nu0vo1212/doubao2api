@@ -4,6 +4,8 @@
 需要额外装 openai：pip install openai
 """
 
+import json
+import os
 import sys
 import time
 
@@ -13,8 +15,22 @@ except ImportError:
     print("缺少 openai 包：pip install openai")
     raise SystemExit(2)
 
+
+def _load_key():
+    key = os.environ.get("DOUBAO_API_KEY", "").strip()
+    if key:
+        return key
+    try:
+        with open(".doubao2api-state.json", encoding="utf-8") as fh:
+            return json.load(fh).get("api_key", "")
+    except OSError:
+        return ""
+
+
 BASE = "http://127.0.0.1:9876/v1"
-client = OpenAI(base_url=BASE, api_key="not-needed", timeout=180)
+KEY = _load_key() or "not-needed"
+client = OpenAI(base_url=BASE, api_key=KEY, timeout=180)
+print("API Key:", (KEY[:11] + "…" + KEY[-4:]) if KEY.startswith("sk-") else KEY)
 
 
 def check(name, ok, detail=""):

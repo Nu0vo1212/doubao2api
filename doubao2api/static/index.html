@@ -77,6 +77,8 @@
   --topbar-h: 64px;
 
   --ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
   --dur-fast: 120ms;
   --dur-base: 160ms;
   --dur-slow: 180ms;
@@ -443,19 +445,6 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
 .nav-item.active { background: var(--primary-soft); color: var(--primary); font-weight: 500; }
 .nav-icon { display: grid; place-items: center; }
 .nav-label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.nav-bar {
-  position: absolute;
-  left: 0;
-  top: 50%;
-  width: 2px;
-  height: 0;
-  border-radius: var(--radius-pill);
-  background: var(--primary);
-  transform: translateY(-50%);
-  transition: height var(--dur-slow) var(--ease), opacity var(--dur-base) var(--ease);
-  opacity: 0;
-}
-.nav-item.active .nav-bar { height: 60%; opacity: 1; }
 
 .sidebar-foot { margin-top: auto; padding: var(--space-3) var(--space-2) 0; border-top: 1px solid var(--divider); }
 .who { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
@@ -646,24 +635,19 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
 
 /* ==========================================================================
    动效
+   --------------------------------------------------------------------------
+   原则：只动 opacity / transform，120–320ms，统一缓动；
+   路由切换交给 View Transitions（不可用则退回 CSS 入场）。
    ========================================================================== */
-@keyframes viewIn {
-  from { opacity: 0; transform: translate3d(0, 8px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+@keyframes viewIn { from { opacity: 0; transform: translate3d(0, 8px, 0); } to { opacity: 1; transform: none; } }
+@keyframes fadeUp { from { opacity: 0; transform: translate3d(0, 10px, 0); } to { opacity: 1; transform: none; } }
+@keyframes msgInRight { from { opacity: 0; transform: translate3d(12px, 0, 0); } to { opacity: 1; transform: none; } }
+@keyframes msgInLeft { from { opacity: 0; transform: translate3d(-12px, 0, 0); } to { opacity: 1; transform: none; } }
+@keyframes caretPulse {
+  0%, 100% { opacity: 1; transform: scaleY(1); }
+  50% { opacity: 0.22; transform: scaleY(0.85); }
 }
-@keyframes fadeUp {
-  from { opacity: 0; transform: translate3d(0, 10px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
-}
-@keyframes msgIn {
-  from { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.995); }
-  to { opacity: 1; transform: none; }
-}
-@keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
-@keyframes shimmer {
-  from { background-position: -600px 0; }
-  to { background-position: 600px 0; }
-}
+@keyframes shimmer { from { background-position: -600px 0; } to { background-position: 600px 0; } }
 @keyframes logoFloat {
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(-2px); }
@@ -673,29 +657,43 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
   60% { transform: scale(1.04); }
   100% { transform: scale(1); opacity: 1; }
 }
+@keyframes spin { to { transform: rotate(360deg); } }
 
-/* 页面进场：容器整体淡入，子元素错峰上浮
-   （用 backwards 而不是 both：动画结束后不锁死 transform，卡片 hover 仍能抬升） */
-.page.anim-in { animation: viewIn 240ms cubic-bezier(0.22, 0.61, 0.36, 1) backwards; }
-.page.anim-in > * { animation: fadeUp 320ms cubic-bezier(0.22, 0.61, 0.36, 1) backwards; }
-.page.anim-in > *:nth-child(1) { animation-delay: 30ms; }
-.page.anim-in > *:nth-child(2) { animation-delay: 70ms; }
-.page.anim-in > *:nth-child(3) { animation-delay: 110ms; }
-.page.anim-in > *:nth-child(4) { animation-delay: 150ms; }
-.page.anim-in > *:nth-child(5) { animation-delay: 190ms; }
+/* 路由切换：内容区自己淡入上浮（不走 View Transitions，避免侧栏被快照冻结导致指示条错位） */
+.page.anim-in { animation: viewIn 220ms var(--ease-out) backwards; }
+.page.anim-in > * { animation: fadeUp 260ms var(--ease-out) backwards; }
+.page.anim-in > *:nth-child(1) { animation-delay: 16ms; }
+.page.anim-in > *:nth-child(2) { animation-delay: 40ms; }
+.page.anim-in > *:nth-child(3) { animation-delay: 64ms; }
+.page.anim-in > *:nth-child(4) { animation-delay: 88ms; }
+.page.anim-in > *:nth-child(5) { animation-delay: 112ms; }
 
-/* 卡片悬停：极轻的抬升，不抢内容 */
+/* 主题换肤：整页快照，靠 clip-path 做从点击处扩散的圆形揭示 */
+::view-transition-old(root),
+::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+
+/* 侧栏导航：只用选中态背景，不再画指示线 */
+.nav-item .nav-icon { transition: transform 220ms var(--ease-out); }
+.nav-item:hover .nav-icon { transform: translateX(1px); }
+
+/* 悬停：卡片抬升一档，按钮轻微上浮 */
 .card:not(.chat-card) {
-  transition: box-shadow var(--dur-base) var(--ease), transform var(--dur-base) var(--ease);
+  transition: box-shadow 200ms var(--ease-out), transform 200ms var(--ease-out);
 }
-.card:not(.chat-card):hover {
-  box-shadow: var(--shadow-pop);
-  transform: translateY(-1px);
-}
+.card:not(.chat-card):hover { box-shadow: var(--shadow-pop); transform: translateY(-2px); }
 .stat:hover .stat-value { color: var(--primary); }
-.stat-value { transition: color var(--dur-base) var(--ease); }
+.stat-value { transition: color 180ms var(--ease); }
+.btn {
+  transition: transform 160ms var(--ease-out), background-color 160ms var(--ease),
+    box-shadow 160ms var(--ease);
+}
+.btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 8px 20px rgba(251, 114, 153, 0.26); }
+.btn:active:not(:disabled) { transform: translateY(0) scale(0.98); }
+.icon-btn svg { transition: transform 260ms var(--ease-out); }
+.icon-btn:hover svg { transform: rotate(8deg); }
+#refreshBtn.spinning svg { animation: spin 720ms linear infinite; }
 
-/* 骨架屏：加载中的占位条 */
+/* 骨架屏 */
 .shimmer {
   background: linear-gradient(90deg, var(--surface-sunken) 25%, var(--bg-subtle) 37%, var(--surface-sunken) 63%);
   background-size: 600px 100%;
@@ -708,8 +706,9 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
 /* logo 呼吸 */
 .brand:hover .brand-logo { animation: logoFloat 1.8s var(--ease) infinite; }
 
-/* 对话气泡进场 + 流式光标 */
-.msg { animation: msgIn 220ms cubic-bezier(0.22, 0.61, 0.36, 1) both; }
+/* 对话：用户从右、助手从左淡入；流式光标柔和脉动 */
+.msg--user { animation: msgInRight 220ms var(--ease-out) both; }
+.msg--assistant { animation: msgInLeft 220ms var(--ease-out) both; }
 .caret {
   display: inline-block;
   width: 7px;
@@ -718,22 +717,15 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--
   vertical-align: -2px;
   border-radius: 1px;
   background: var(--primary);
-  animation: blink 1s steps(1) infinite;
+  animation: caretPulse 1.1s ease-in-out infinite;
 }
-.reason[open] .reason-body { animation: fadeUp 200ms var(--ease) both; }
+.reason[open] .reason-body { animation: fadeUp 200ms var(--ease-out) both; }
 
 /* 表格行渐入 */
-.table tbody tr { animation: fadeUp 260ms var(--ease) both; }
-
-/* 主题切换：只让颜色过渡，避免整页重排 */
-html.theme-switching,
-html.theme-switching * {
-  transition: background-color 220ms var(--ease), color 220ms var(--ease),
-    border-color 220ms var(--ease), box-shadow 220ms var(--ease) !important;
-}
+.table tbody tr { animation: fadeUp 220ms var(--ease-out) both; }
 
 /* 复制反馈 */
-.mini-btn.copied { animation: popIn 220ms var(--ease) both; color: var(--success); }
+.mini-btn.copied { animation: popIn 220ms var(--ease-spring) both; color: var(--success); }
 
 /* 滚动条 */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -775,27 +767,22 @@ html.theme-switching * {
       <a class="nav-item" href="#/overview" data-view="overview">
         <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg></span>
         <span class="nav-label">概览</span>
-        <span class="nav-bar"></span>
       </a>
       <a class="nav-item" href="#/chat" data-view="chat">
         <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.9 9.9 0 0 1-4.2-.9L3 20.5l1.6-4.6A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/></svg></span>
         <span class="nav-label">对话</span>
-        <span class="nav-bar"></span>
       </a>
       <a class="nav-item" href="#/models" data-view="models">
         <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 9 5-9 5-9-5 9-5z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg></span>
         <span class="nav-label">模型</span>
-        <span class="nav-bar"></span>
       </a>
       <a class="nav-item" href="#/access" data-view="access">
         <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6M15 2v6"/><path d="M7 8h10v4a5 5 0 0 1-5 5v0a5 5 0 0 1-5-5V8z"/><path d="M12 17v5"/></svg></span>
         <span class="nav-label">接入</span>
-        <span class="nav-bar"></span>
       </a>
       <a class="nav-item" href="#/settings" data-view="settings">
         <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg></span>
         <span class="nav-label">设置</span>
-        <span class="nav-bar"></span>
       </a>
     </nav>
 
@@ -1059,9 +1046,10 @@ html.theme-switching * {
         <div class="grid-2" style="margin-top:0">
           <section class="acrylic card pad-md">
             <header class="card-head"><div><h3 class="card-title">面板</h3><p class="card-sub">只保存在本浏览器 localStorage</p></div></header>
-            <label class="field" style="margin-bottom:14px">API Key（服务端开了鉴权时填）
-              <input type="password" id="setApiKey" placeholder="留空表示服务端未启用鉴权" autocomplete="off">
+            <label class="field" style="margin-bottom:8px">API Key（服务端开了鉴权时填）
+              <input type="password" id="setApiKey" placeholder="留空则自动使用本机密钥" autocomplete="off">
             </label>
+            <p class="aux mono" id="setKeyHint" style="margin-bottom:16px">—</p>
             <label class="field">主题
               <select id="setTheme">
                 <option value="light">浅色</option>
@@ -1122,8 +1110,26 @@ html.theme-switching * {
   const prefs = Object.assign({ apiKey: "", theme: "auto" }, JSON.parse(localStorage.getItem(LS_KEY) || "{}"));
   const savePrefs = () => localStorage.setItem(LS_KEY, JSON.stringify(prefs));
 
-  const apiKey = () => prefs.apiKey.trim();
-  const authHeaders = () => (apiKey() ? { Authorization: "Bearer " + apiKey() } : {});
+  // 密钥：手填优先；否则从本机 /api/panel-key 自举（仅回环），存 sessionStorage，关标签页即失效
+  let runtimeKey = prefs.apiKey.trim() || sessionStorage.getItem("doubao2api.key") || "";
+  const apiKey = () => runtimeKey;
+  const authHeaders = () => (runtimeKey ? { Authorization: "Bearer " + runtimeKey } : {});
+  const maskedKey = () => (runtimeKey ? runtimeKey.slice(0, 11) + "…" + runtimeKey.slice(-4) : "未获取");
+
+  async function bootstrapKey() {
+    if (runtimeKey) return;
+    try {
+      const res = await fetch("/api/panel-key");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.api_key) {
+        runtimeKey = data.api_key;
+        sessionStorage.setItem("doubao2api.key", runtimeKey);
+      }
+    } catch {
+      /* 非回环部署：由用户在设置里手填 */
+    }
+  }
 
   // ── 主题 ────────────────────────────────────────────────────────────────
   const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -1178,24 +1184,30 @@ html.theme-switching * {
     settings: "设置",
   };
 
-  function route() {
-    const name = (location.hash.replace(/^#\/?/, "") || "overview").split("?")[0];
-    const view = VIEWS[name] ? name : "overview";
+  function applyRoute(view) {
     $$(".page").forEach((el) => { el.hidden = el.id !== "view-" + view; });
     $$(".nav-item").forEach((el) => el.classList.toggle("active", el.dataset.view === view));
     $("#pageTitle").textContent = VIEWS[view];
+  }
+
+  function route(animate) {
+    const name = (location.hash.replace(/^#\/?/, "") || "overview").split("?")[0];
+    const view = VIEWS[name] ? name : "overview";
+    applyRoute(view);
+
     const page = document.getElementById("view-" + view);
-    if (page && !REDUCED) {
+    if (animate !== false && !REDUCED && page) {
       page.classList.remove("anim-in");
       void page.offsetWidth;
       page.classList.add("anim-in");
     }
+
     if (view === "overview") loadOverview();
     if (view === "models") loadModels();
     if (view === "chat") loadModels();
     if (view === "access" || view === "settings") loadOverview();
   }
-  window.addEventListener("hashchange", route);
+  window.addEventListener("hashchange", () => route(true));
 
   // ── 数据 ────────────────────────────────────────────────────────────────
   async function api(path, init) {
@@ -1213,18 +1225,20 @@ html.theme-switching * {
     el.querySelector(".label").textContent = label;
   }
 
-  /** 数字滚动：从 0 缓动到目标值（尊重"减少动效"偏好）。 */
+  /** 数字滚动：从当前值缓动到目标值（尊重"减少动效"偏好）。 */
   function countTo(el, target, suffix) {
-    if (REDUCED) {
+    const from = Number(el.dataset.value || 0);
+    el.dataset.value = String(target);
+    if (REDUCED || from === target) {
       el.innerHTML = target + (suffix || "");
       return;
     }
     const started = performance.now();
-    const duration = 620;
+    const duration = 560;
     const step = (now) => {
       const p = Math.min(1, (now - started) / duration);
       const eased = 1 - Math.pow(1 - p, 3);
-      el.innerHTML = Math.round(target * eased) + (suffix || "");
+      el.innerHTML = Math.round(from + (target - from) * eased) + (suffix || "");
       if (p < 1) requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
@@ -1237,6 +1251,7 @@ html.theme-switching * {
       el.classList.toggle("shimmer", on);
       if (on) el.innerHTML = "000";
     });
+    $("#refreshBtn").classList.toggle("spinning", on);
   }
 
   async function loadOverview() {
@@ -1272,7 +1287,7 @@ html.theme-switching * {
       const base = location.origin;
       $("#ovSubtitle").textContent = base.replace(/^https?:\/\//, "") + " · OpenAI 兼容网关 · " + data.models.length + " 个模型";
       $("#ovBaseUrl").textContent = base + "/v1";
-      $("#ovAuth").textContent = data.server.auth_required ? "需要 Bearer（面板已配置则自动带上）" : "无需密钥";
+      $("#ovAuth").textContent = "必须：Bearer " + maskedKey();
       $("#ovSnippet").textContent =
         'curl ' + base + '/v1/chat/completions \\\n' +
         '  -H "Content-Type: application/json" \\\n' +
@@ -1282,7 +1297,7 @@ html.theme-switching * {
       $("#accBaseUrl").textContent = base + "/v1";
       $("#accBaseUrl2").textContent = base + "/v1";
       $("#accEndpoint").textContent = base + "/v1/chat/completions";
-      $("#accAuth").textContent = data.server.auth_required ? "需要（Authorization: Bearer …）" : "不需要";
+      $("#accAuth").textContent = "必须：Authorization: Bearer " + maskedKey();
       $("#accDefault").textContent = data.server.default_model;
       $("#codeCurl").textContent =
         'curl ' + base + '/v1/chat/completions \\\n' +
@@ -1389,6 +1404,11 @@ html.theme-switching * {
   }
 
   // ── 对话 ────────────────────────────────────────────────────────────────
+  function scrollChat(smooth) {
+    const el = $("#chatLog");
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth && !REDUCED ? "smooth" : "auto" });
+  }
+
   function addMessage(role, text) {
     $("#chatEmpty")?.remove();
     const wrap = document.createElement("div");
@@ -1413,7 +1433,7 @@ html.theme-switching * {
     wrap.appendChild(avatar);
     wrap.appendChild(body);
     $("#chatLog").appendChild(wrap);
-    $("#chatLog").scrollTop = $("#chatLog").scrollHeight;
+    scrollChat(true);
     return { wrap, meta, content, textNode };
   }
 
@@ -1527,7 +1547,7 @@ html.theme-switching * {
               if (delta.content) content += delta.content;
             }
             render();
-            $("#chatLog").scrollTop = $("#chatLog").scrollHeight;
+            scrollChat(false);
           }
         }
       }
@@ -1549,7 +1569,7 @@ html.theme-switching * {
       node.meta.textContent = bits.join(" · ");
       setBusy(false);
       state.chat.abort = null;
-      $("#chatLog").scrollTop = $("#chatLog").scrollHeight;
+      scrollChat(true);
     }
   }
 
@@ -1558,11 +1578,27 @@ html.theme-switching * {
   $("#ovRefresh").addEventListener("click", () => { state.models = []; loadOverview(); });
   $("#modelsRefresh").addEventListener("click", () => { state.models = []; loadModels(); });
 
-  $("#themeBtn").addEventListener("click", () => {
-    prefs.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    savePrefs();
-    applyTheme();
-    $("#setTheme").value = prefs.theme;
+  $("#themeBtn").addEventListener("click", (event) => {
+    const flip = () => {
+      prefs.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      savePrefs();
+      applyTheme(false);
+      $("#setTheme").value = prefs.theme;
+    };
+    if (REDUCED || typeof document.startViewTransition !== "function") {
+      flip();
+      return;
+    }
+    // 从点击位置扩散的圆形揭示
+    const x = event.clientX || window.innerWidth - 40;
+    const y = event.clientY || 32;
+    const radius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+    document.startViewTransition(flip).ready.then(() => {
+      document.documentElement.animate(
+        { clipPath: ["circle(0px at " + x + "px " + y + "px)", "circle(" + radius + "px at " + x + "px " + y + "px)"] },
+        { duration: 480, easing: "cubic-bezier(0.22, 1, 0.36, 1)", pseudoElement: "::view-transition-new(root)" }
+      );
+    }).catch(() => {});
   });
 
   $("#chatSend").addEventListener("click", sendChat);
@@ -1607,7 +1643,9 @@ html.theme-switching * {
     prefs.apiKey = $("#setApiKey").value.trim();
     prefs.theme = $("#setTheme").value;
     savePrefs();
-    applyTheme();
+    runtimeKey = prefs.apiKey || sessionStorage.getItem("doubao2api.key") || "";
+    $("#setKeyHint").textContent = maskedKey();
+    applyTheme(false);
     state.models = [];
     loadOverview();
     toast("已保存");
@@ -1616,7 +1654,10 @@ html.theme-switching * {
   // ── 启动 ────────────────────────────────────────────────────────────────
   $("#setApiKey").value = prefs.apiKey;
   $("#setTheme").value = prefs.theme;
-  route();
+  bootstrapKey().then(() => {
+    $("#setKeyHint").textContent = maskedKey() + (prefs.apiKey ? "（手动填写）" : "（本机自动获取）");
+    route(false);
+  });
   setInterval(() => { if (location.hash.replace(/^#\/?/, "") === "overview") loadOverview(); }, 30000);
 })();
 </script>

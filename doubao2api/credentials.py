@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import random
+import secrets
 import sqlite3
 import threading
 import time
@@ -358,15 +359,27 @@ class CredentialStore:
 # ── 设备面标识（持久化，保证 fp / tea_uuid / device_id 三者自洽） ─────────────
 
 
+def _read_state(state_file: Path) -> Dict[str, str]:
+    if not state_file.exists():
+        return {}
+    try:
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_state(state_file: Path, state: Dict[str, str]) -> None:
+    try:
+        state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    except OSError as exc:
+        log.debug("写入状态文件失败: %s", exc)
+
+
 def load_or_create_device_identity(
     state_file: Path, device_id: str = "", web_id: str = ""
 ) -> Tuple[str, str]:
-    state: Dict[str, str] = {}
-    if state_file.exists():
-        try:
-            state = json.loads(state_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            state = {}
+    state = _read_state(state_file)
 
     resolved_device = device_id or state.get("device_id") or ""
     resolved_web = web_id or state.get("web_id") or ""
@@ -377,14 +390,23 @@ def load_or_create_device_identity(
         resolved_web = str(random.randint(7 * 10**18, 8 * 10**18 - 1))
 
     if state.get("device_id") != resolved_device or state.get("web_id") != resolved_web:
-        try:
-            state_file.write_text(
-                json.dumps(
-                    {"device_id": resolved_device, "web_id": resolved_web}, indent=2
-                ),
-                encoding="utf-8",
-            )
-        except OSError as exc:
-            log.debug("写入设备标识失败: %s", exc)
+        state["device_id"] = resolved_device
+        state["web_id"] = resolved_web
+        _write_state(state_file, state)
 
     return resolved_device, resolved_web
+
+
+def load_or_create_api_key(state_file: Path, configured: str = "") -> str:
+    """下游鉴权密钥：优先用配置值，否则生成一次并持久化。"""
+    configured = configured.strip()
+    if configured:
+        return configured
+    state = _read_state(state_file)
+    existing = state.get("api_key")
+    if isinstance(existing, str) and existing.startswith("sk-") and len(existing) > 16:
+        return existing
+    key = "sk-doubao-" + secrets.token_hex(16)
+    state["api_key"] = key
+    _write_state(state_file, state)
+    return key

@@ -18,7 +18,11 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__
 from .config import Settings, get_settings
-from .credentials import CredentialStore, load_or_create_device_identity
+from .credentials import (
+    CredentialStore,
+    load_or_create_api_key,
+    load_or_create_device_identity,
+)
 from .models import (
     ModelSpec,
     list_models,
@@ -49,6 +53,9 @@ SSE_HEADERS = {
 class AppState:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        # 鉴权是强制的：没配就生成一把并持久化
+        self.api_key = load_or_create_api_key(settings.state_file, settings.api_key)
+        settings.api_key = self.api_key
         self.credentials = CredentialStore(
             static_cookie=settings.cookie,
             user_data_dir=settings.user_data_dir or None,
@@ -77,6 +84,11 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         app.state.ctx = state
         log.info("doubao2api %s 已启动", __version__)
         log.info("设备标识 device_id=%s web_id=%s", state.device_id, state.web_id)
+        log.info(
+            "鉴权已启用（Bearer %s…%s），面板在回环地址会自动取用；完整密钥：python run.py key",
+            state.api_key[:11],
+            state.api_key[-4:],
+        )
         try:
             creds = state.credentials.get()
             if creds.ok:
@@ -103,8 +115,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     # ── 鉴权 ────────────────────────────────────────────────────────────
     async def require_auth(authorization: Optional[str] = Header(default=None)) -> None:
-        if not settings.api_key:
-            return
+        # 鉴权强制开启：密钥在启动时解析（环境变量 → 状态文件，缺失则生成）
         expected = f"Bearer {settings.api_key}"
         if authorization != expected:
             raise HTTPException(status_code=401, detail="Invalid API key")
@@ -142,6 +153,17 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             "models": len(list_models()),
             "auth_required": bool(settings.api_key),
         }
+
+    @app.get("/api/panel-key", include_in_schema=False)
+    async def api_panel_key(request: Request) -> JSONResponse:
+        """面板自举：仅当服务监听回环且请求来自回环时返回密钥。"""
+        loopback = ("127.0.0.1", "::1", "localhost")
+        client_host = request.client.host if request.client else ""
+        if settings.host not in loopback or client_host not in loopback:
+            return JSONResponse(
+                error_body("panel key is only served on loopback", "auth"), status_code=403
+            )
+        return JSONResponse({"api_key": settings.api_key})
 
     @app.get("/api/overview", dependencies=[Depends(require_auth)])
     async def api_overview(request: Request) -> JSONResponse:

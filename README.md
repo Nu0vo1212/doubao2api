@@ -5,7 +5,7 @@
 </div>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.0-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.0.1-blue" alt="Version">
   <img src="https://img.shields.io/badge/protocol-OpenAI%20compatible-orange" alt="Protocol">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Python%203.10%2B-lightgrey" alt="Platform">
   <img src="https://img.shields.io/badge/panel-acrylic%20UI-ff8fab" alt="Panel">
@@ -112,8 +112,9 @@ print(resp.choices[0].message.content)
 | **接入** | Base URL、端点清单、curl / Python SDK / 第三方客户端配置说明，均可一键复制 |
 | **设置** | 面板侧 API Key（仅存 localStorage）、主题（浅色 / 深色 / 跟随系统）、服务端只读配置 |
 
-面板使用的只读接口是 `GET /api/overview`（登录态摘要 + 服务配置 + 模型目录，**不含明文 Cookie**），
-服务端启用 `DOUBAO_API_KEY` 后该接口同样需要 Bearer 鉴权。
+面板使用的只读接口是 `GET /api/overview`（登录态摘要 + 服务配置 + 模型目录，**不含明文 Cookie**）。
+鉴权是强制的：面板在回环地址会自动向 `GET /api/panel-key` 取一次密钥（该接口只对本机回环开放），
+你不需要手动粘贴；服务监听在非回环地址时，请在「设置」里手动填入 API Key。
 
 动效遵循「少而准」：页面切换 8px 上浮淡入、卡片子元素 30–150ms 错峰出现、数字滚动、
 流式输出尾部闪烁光标、状态点脉冲、主题切换只过渡颜色；系统开启「减少动效」时全部降级为静态。
@@ -172,7 +173,7 @@ print(resp.choices[0].message.content)
 |---|---|---|
 | `DOUBAO_HOST` | `127.0.0.1` | 监听地址 |
 | `DOUBAO_PORT` | `9876` | 监听端口（面板同端口） |
-| `DOUBAO_API_KEY` | 空 | 非空时下游必须带 `Authorization: Bearer <key>` |
+| `DOUBAO_API_KEY` | 自动生成 | **鉴权强制开启**；下游必须带 `Authorization: Bearer <key>`。留空则生成 `sk-doubao-…` 并持久化，`python run.py key` 可查看 |
 | `DOUBAO_COOKIE` | 空 | 手动指定 cookie，填了就跳过客户端提取 |
 | `DOUBAO_USER_DATA_DIR` | 自动探测 | 豆包客户端 User Data 目录 |
 | `DOUBAO_DEFAULT_MODEL` | `deepseek-v4-flash` | 未指定 / 未知模型时的兜底 |
@@ -182,6 +183,24 @@ print(resp.choices[0].message.content)
 | `DOUBAO_COOKIE_REFRESH` | `300` | Cookie 缓存刷新间隔（秒） |
 | `DOUBAO_DEVICE_ID` / `DOUBAO_WEB_ID` | 自动生成 | 设备面参数，自动持久化到 `.doubao2api-state.json` |
 | `DOUBAO_LOG_LEVEL` | `info` | 日志级别 |
+
+### 鉴权（强制，不可关闭）
+
+所有 `/v1/*` 与 `/api/overview` 都要求 `Authorization: Bearer <API Key>`，缺省一律 401。
+密钥来源优先级：
+
+1. 环境变量 / `.env` 里的 `DOUBAO_API_KEY`
+2. `.doubao2api-state.json` 里已持久化的 `api_key`
+3. 都没有 → 启动时生成 `sk-doubao-<32 hex>` 并写回状态文件
+
+```powershell
+python run.py key     # 打印当前密钥
+```
+
+```bash
+curl http://127.0.0.1:9876/v1/models \
+  -H "Authorization: Bearer $(python run.py key)"
+```
 
 ### 登录态从哪来
 
@@ -200,16 +219,17 @@ print(resp.choices[0].message.content)
 
 ## 端点
 
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET | `/` | 控制面板（HTML） |
-| GET | `/info` | 服务信息（JSON） |
-| GET | `/healthz` | 健康检查（含登录态摘要） |
-| GET | `/api/overview` | 面板只读快照（鉴权同 `/v1`） |
-| GET | `/v1/models` | 模型列表 |
-| GET | `/v1/models/{id}` | 单个模型 |
-| POST | `/v1/chat/completions` | 对话补全（`stream` 支持） |
-| POST | `/v1/completions` | 旧版文本补全 |
+| 方法 | 路径 | 鉴权 | 说明 |
+|---|---|---|---|
+| GET | `/` | 否 | 控制面板（HTML） |
+| GET | `/info` | 否 | 服务信息（JSON） |
+| GET | `/healthz` | 否 | 健康检查（含登录态摘要） |
+| GET | `/api/panel-key` | 否（仅回环） | 面板自举取密钥 |
+| GET | `/api/overview` | 是 | 面板只读快照 |
+| GET | `/v1/models` | 是 | 模型列表 |
+| GET | `/v1/models/{id}` | 是 | 单个模型 |
+| POST | `/v1/chat/completions` | 是 | 对话补全（`stream` 支持） |
+| POST | `/v1/completions` | 是 | 旧版文本补全 |
 
 ### 多轮对话
 

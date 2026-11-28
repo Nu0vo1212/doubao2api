@@ -19,7 +19,11 @@ from typing import List, Optional
 
 from doubao2api import __version__
 from doubao2api.config import get_settings
-from doubao2api.credentials import CredentialStore, load_or_create_device_identity
+from doubao2api.credentials import (
+    CredentialStore,
+    load_or_create_api_key,
+    load_or_create_device_identity,
+)
 from doubao2api.models import list_models, resolve_model
 from doubao2api.upstream import RequestOptions, UpstreamClient, UpstreamError
 
@@ -42,6 +46,13 @@ def cmd_models(_: argparse.Namespace) -> int:
         mode = "工作" if spec.work else "对话"
         context = f"{spec.context_length:,}" if spec.context_length else "-"
         print(f"{spec.name:<24}{mode:<8}{spec.key:<44}{context:<10}{spec.display}")
+    return 0
+
+
+def cmd_key(_: argparse.Namespace) -> int:
+    settings = get_settings()
+    key = load_or_create_api_key(settings.state_file, settings.api_key)
+    print(key)
     return 0
 
 
@@ -152,6 +163,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     sub.add_parser("models", help="打印模型清单")
     sub.add_parser("cookie", help="打印脱敏登录态")
+    sub.add_parser("key", help="打印下游鉴权用的 API Key")
 
     args = parser.parse_args(argv)
     if args.command in (None, "serve"):
@@ -160,6 +172,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return cmd_models(args)
     if args.command == "cookie":
         return cmd_cookie(args)
+    if args.command == "key":
+        return cmd_key(args)
     if args.command == "check":
         return asyncio.run(cmd_check(args))
     parser.print_help()
